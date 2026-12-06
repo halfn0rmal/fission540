@@ -1,0 +1,374 @@
+// Drives the real main window through a sketch -> extrude session with synthetic Qt input,
+// on the current display. Not part of ctest (needs a display and GL); run by hand:
+//   build/<preset>/tests/fission_gui_smoke [screenshot-dir]
+// Exits non-zero if the modelled result is wrong.
+
+#include "fission/features/SketchFeature.h"
+#include "fission/io/DesignFile.h"
+#include "fission/kernel/Properties.h"
+#include "fission/ui/MainWindow.h"
+#include "fission/ui/Theme.h"
+#include "fission/viewer/OcctViewport.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QFile>
+#include <QDoubleSpinBox>
+#include <QProcess>
+#include <QPushButton>
+#include <QTest>
+#include <QStatusBar>
+#include <QStringList>
+#include <QTimer>
+#include <QToolButton>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <numbers>
+#include <utility>
+
+using namespace fission;
+
+namespace {
+
+ui::MainWindow* window = nullptr;
+QString shotDir;
+
+QAction* action(const QString& text) {
+    for (QAction* a : window->findChildren<QAction*>()) {
+        if (a->text() == text && a->isEnabled()) {
+            return a;
+        }
+    }
+    std::fprintf(stderr, "no enabled action '%s'\n", qPrintable(text));
+    std::exit(2);
+}
+
+void trigger(const QString& text) {
+    action(text)->trigger();
+    QTest::qWait(150);
+}
+
+QPoint at(double x, double y, double z = 0.0) { return window->viewport()->toWidget({x, y, z}); }
+
+// Sends a mouse move straight to the widget. QTest::mouseMove warps the real pointer
+// instead, which XWayland ignores, so the move never arrives.
+void hover(QWidget* w, QPoint p) {
+    QMouseEvent move(QEvent::MouseMove, QPointF(p), w->mapToGlobal(QPointF(p)), Qt::NoButton, Qt::NoButton,
+                     Qt::NoModifier);
+    QApplication::sendEvent(w, &move);
+    QTest::qWait(20);
+}
+
+void click(QPoint p) {
+    auto* vp = window->viewport();
+    hover(vp, p);
+    QTest::qWait(30);
+    QTest::mouseClick(vp, Qt::LeftButton, Qt::NoModifier, p);
+    QTest::qWait(80);
+}
+
+void screenshot(const QString& name);
+
+// Clicks the FINISH SKETCH button itself, which must be visible on the toolbar.
+void clickFinish() {
+    for (QToolButton* b : window->findChildren<QToolButton*>()) {
+        if (b->defaultAction() != nullptr && b->defaultAction()->text() == "FINISH SKETCH") {
+            if (!b->isVisible()) {
+                std::fprintf(stderr, "FINISH SKETCH button is not visible\n");
+                std::exit(3);
+            }
+            QTest::mouseClick(b, Qt::LeftButton);
+            QTest::qWait(300);
+            return;
+        }
+    }
+    std::fprintf(stderr, "no FINISH SKETCH button\n");
+    std::exit(3);
+}
+
+// Types values into the drawing fields (Tab between them) and places the shape with Enter.
+void typeValues(const QStringList& values) {
+    auto* vp = window->viewport();
+    for (int i = 0; i < values.size(); ++i) {
+        if (i > 0) {
+            QTest::keyClick(vp, Qt::Key_Tab);
+        }
+        QTest::keyClicks(vp, values[i]);
+        QTest::qWait(60);
+    }
+    if (values.size() == 2) {
+        screenshot("0-typing");
+    }
+    QTest::keyClick(vp, Qt::Key_Return);
+    QTest::qWait(150);
+}
+
+void screenshot(const QString& name) {
+    if (shotDir.isEmpty()) {
+        return;
+    }
+    QTest::qWait(400);
+    // The whole screen: window-geometry crops proved unreliable with floating windows.
+    const QString cmd = "grim '" + shotDir + "/" + name + ".png'";
+    QProcess::execute("bash", {"-c", cmd});
+}
+
+// Right-drags starting over `pivot`. Returns how far `pivot` and `other` moved on screen:
+// orbiting around the point under the cursor keeps the pivot still and moves the rest.
+std::pair<int, int> rightDrag(kernel::Point3 pivot, kernel::Point3 other) {
+    auto* vp = window->viewport();
+    const QPoint start = vp->toWidget(pivot);
+    const QPoint otherBefore = vp->toWidget(other);
+    hover(vp, start);
+    QTest::mousePress(vp, Qt::RightButton, Qt::NoModifier, start);
+    for (int i = 1; i <= 10; ++i) {
+        const QPoint p = start + QPoint(12 * i, 4 * i);
+        QMouseEvent move(QEvent::MouseMove, QPointF(p), vp->mapToGlobal(QPointF(p)), Qt::NoButton, Qt::RightButton,
+                         Qt::NoModifier);
+        QApplication::sendEvent(vp, &move);
+        QTest::qWait(30);
+    }
+    QTest::mouseRelease(vp, Qt::RightButton, Qt::NoModifier, start + QPoint(120, 40));
+    QTest::qWait(200);
+    return {(vp->toWidget(pivot) - start).manhattanLength(), (vp->toWidget(other) - otherBefore).manhattanLength()};
+}
+
+bool near(double a, double b, double rel) { return std::abs(a - b) <= rel * std::abs(b); }
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    if (std::getenv("QT_QPA_PLATFORM") == nullptr || QString(std::getenv("QT_QPA_PLATFORM")).contains("wayland")) {
+        setenv("QT_QPA_PLATFORM", "xcb", 1);
+    }
+    QApplication app(argc, argv);
+    fission::ui::applyTheme(app);
+    if (argc > 1) {
+        shotDir = argv[1];
+    }
+    ui::MainWindow w;
+    window = &w;
+    w.show();
+    QTest::qWait(800);
+    // A tiling compositor may squeeze the window; float it at a usable size (Hyprland).
+    const QString target = QString("pid:%1").arg(QCoreApplication::applicationPid());
+    for (const QString& lua : {QString("hl.dsp.window.float({ window = \"%1\", action = \"set\" })"),
+                               QString("hl.dsp.window.resize({ window = \"%1\", x = 1300, y = 700 })"),
+                               QString("hl.dsp.window.center({ window = \"%1\" })")}) {
+        QProcess::execute("hyprctl", {"dispatch", lua.arg(target)});
+    }
+    QTest::qWait(800);
+
+    // Sketch on XY: a rectangle from the origin, and a hole.
+    trigger("XY plane (top)");
+    QTest::qWait(400);
+    trigger("Rectangle");
+    click(at(0, 0));
+    hover(window->viewport(), at(30, 20));
+    typeValues({"50", "25"});
+    trigger("Circle");
+    click(at(20, 12.5));
+    hover(window->viewport(), at(24, 12.5));
+    typeValues({"12"});
+    QTest::qWait(400);
+    // Dimension tool, Fusion-style. The top edge's length is already fixed by the typed
+    // width, so dimensioning it gives a driven dimension straight away.
+    trigger("Sketch Dimension");
+    click(at(35, 25));
+    click(at(35, 32));
+    // The hole's centre to the left edge: pick both, place the label, type the value.
+    click(at(26, 12.5));
+    click(at(0, 12.5));
+    hover(window->viewport(), at(10, 30));
+    click(at(10, 30));
+    screenshot("1a-dimension-typing");
+    QTest::keyClicks(window->viewport(), "22");
+    QTest::keyClick(window->viewport(), Qt::Key_Return);
+    QTest::qWait(300);
+    trigger("Line"); // leave the dimension tool
+    screenshot("1-sketch");
+    clickFinish();
+    QTest::qWait(300);
+
+    // Extrude the plate (not the disc) 15 mm.
+    trigger("&Extrude");
+    QTest::qWait(300);
+    click(at(5, 5));
+    QTest::qWait(300);
+    QDialog* panel = nullptr;
+    for (QWidget* top : QApplication::topLevelWidgets()) {
+        if (auto* d = qobject_cast<QDialog*>(top); d != nullptr && d->isVisible() && d->windowTitle() == "Extrude") {
+            panel = d;
+        }
+    }
+    if (panel == nullptr) {
+        std::fprintf(stderr, "extrude panel did not open\n");
+        return 2;
+    }
+    auto spins = panel->findChildren<QDoubleSpinBox*>();
+    spins.at(0)->setValue(15.0);
+    QTest::qWait(400);
+    screenshot("2-extrude-preview");
+    panel->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+    QTest::qWait(500);
+    window->viewport()->fitAll();
+    screenshot("3-result");
+
+    const double plate = (50.0 * 25.0 - std::numbers::pi * 36.0) * 15.0;
+    double actual = kernel::volume(w.document().body());
+    std::printf("plate volume %.3f (expected %.3f)\n", actual, plate);
+    bool ok = near(actual, plate, 1e-6);
+    {
+        const auto& first = static_cast<const features::SketchFeature&>(w.document().timeline().at(0)).sketch();
+        int driven = 0;
+        for (const auto& c : first.constraints()) {
+            driven += sketch::isDimension(c.type) && !c.driving ? 1 : 0;
+        }
+        double holeX = -1.0;
+        for (const auto& g : first.geometries()) {
+            if (g.type == sketch::GeomType::Circle) {
+                holeX = g.c.x;
+            }
+        }
+        std::printf("dimensions: %d driven (expected 1), hole centre x %.3f (expected 22)\n", driven, holeX);
+        ok = ok && driven == 1 && near(holeX, 22.0, 1e-6);
+    }
+
+    // Right-drag orbits the model.
+    const auto [pivotMoved, orbited] = rightDrag({40, 20, 15}, {0, 0, 0});
+    std::printf("right-drag: pivot moved %d px (expected < 4), far corner %d px (expected > 20)\n", pivotMoved, orbited);
+    ok = ok && pivotMoved < 4 && orbited > 20;
+    {
+        auto* vp = window->viewport();
+        bool shown = false;
+        QTimer::singleShot(400, [&shown] {
+            if (QWidget* popup = QApplication::activePopupWidget(); popup != nullptr && popup->objectName() == "MarkingMenu") {
+                shown = true;
+                screenshot("3b-marking-menu");
+                popup->close();
+            }
+        });
+        const QPoint p(vp->width() / 2, vp->height() / 3);
+        hover(vp, p);
+        QTest::mouseClick(vp, Qt::RightButton, Qt::NoModifier, p);
+        QTest::qWait(700);
+        std::printf("model marking menu %s\n", shown ? "shown" : "MISSING");
+        ok = ok && shown;
+    }
+
+    // Sketch on the plate's top face and cut a second hole through it.
+    trigger("Home");
+    QTest::qWait(300);
+    trigger("Create Sketch");
+    QTest::qWait(300);
+    screenshot("4-pick-plane");
+    click(at(45, 20, 15));
+    QTest::qWait(500);
+    trigger("Circle");
+    click(at(40, 12.5, 15));
+    click(at(43, 12.5, 15));
+    trigger("Sketch Dimension");
+    click(at(40, 15.5, 15));
+    click(at(47, 22, 15));
+    QTest::keyClicks(window->viewport(), "8");
+    QTest::keyClick(window->viewport(), Qt::Key_Return);
+    QTest::qWait(400);
+    // Project the top face's edges (click the face away from the new circle).
+    trigger("Project");
+    click(at(10, 5, 15));
+    QTest::qWait(300);
+    std::printf("after project: %s\n", qPrintable(w.statusBar()->currentMessage()));
+    trigger("Line"); // leave Project
+    screenshot("5-face-sketch");
+    // In a sketch too: right-drag orbits, and a plain right click still opens the sketch menu.
+    const auto [sketchPivot, sketchOrbit] = rightDrag({30, 5, 15}, {0, 0, 0});
+    screenshot("5b-orbited-sketch");
+    // A plain right click opens the marking menu; its first list entry is Finish Sketch.
+    bool menuShown = false;
+    {
+        auto* vp = window->viewport();
+        const QPoint p(vp->width() / 2, vp->height() / 4);
+        QTimer::singleShot(400, [&menuShown, vp, p] {
+            QWidget* popup = QApplication::activePopupWidget();
+            if (popup == nullptr || popup->objectName() != "MarkingMenu") {
+                return;
+            }
+            menuShown = true;
+            screenshot("5c-sketch-marking-menu");
+            const QPoint finishRow = popup->mapFromGlobal(vp->mapToGlobal(p) + QPoint(0, 105 + 34 + 12));
+            hover(popup, finishRow);
+            QTest::mouseClick(popup, Qt::LeftButton, Qt::NoModifier, finishRow);
+        });
+        hover(vp, p);
+        QTest::mouseClick(vp, Qt::RightButton, Qt::NoModifier, p);
+    }
+    QTest::qWait(900);
+    bool finished = false;
+    for (QAction* a : window->findChildren<QAction*>()) {
+        if (a->text() == "FINISH SKETCH") {
+            finished = !a->isEnabled();
+        }
+    }
+    std::printf("sketch right-drag: pivot moved %d px, far corner %d px; marking menu %s, Finish Sketch from it %s\n",
+                sketchPivot, sketchOrbit, menuShown ? "shown" : "MISSING", finished ? "worked" : "FAILED");
+    ok = ok && sketchPivot < 4 && sketchOrbit > 20 && menuShown && finished;
+    trigger("&Extrude");
+    QTest::qWait(300);
+    // Several profiles now (the projected outline closes regions), so pick the new circle.
+    click(at(40, 12.5, 15));
+    QTest::qWait(300);
+    for (QWidget* top : QApplication::topLevelWidgets()) {
+        if (auto* d = qobject_cast<QDialog*>(top); d != nullptr && d->isVisible() && d->windowTitle() == "Extrude") {
+            panel = d;
+        }
+    }
+    panel->findChildren<QDoubleSpinBox*>().at(0)->setValue(-15.0);
+    auto* op = panel->findChildren<QComboBox*>().at(1);
+    op->setCurrentIndex(op->findText("Cut"));
+    QTest::qWait(400);
+    screenshot("6-cut-preview");
+    panel->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+    QTest::qWait(400);
+    trigger("Home");
+    screenshot("7-result");
+
+    int projected = 0;
+    for (const auto& g : static_cast<const features::SketchFeature&>(w.document().timeline().at(2)).sketch().geometries()) {
+        projected += g.external && g.type != sketch::GeomType::Point ? 1 : 0;
+    }
+    std::printf("projected curves in face sketch: %d (expected 5: the top face's outline and hole)\n", projected);
+    ok = ok && projected == 5;
+
+    const double cut = plate - std::numbers::pi * 16.0 * 15.0;
+    actual = kernel::volume(w.document().body());
+    std::printf("after cut %.3f (expected %.3f)\n", actual, cut);
+    ok = ok && near(actual, cut, 1e-6);
+    const auto& tl = w.document().timeline();
+    for (std::size_t i = 0; i < tl.size(); ++i) {
+        if (tl.at(i).state() == core::FeatureState::Error) {
+            std::printf("%s failed: %s\n", tl.at(i).name().c_str(), tl.at(i).errorMessage().c_str());
+            ok = false;
+        }
+    }
+    // Save, reopen, and check the design rebuilds the same.
+    const QString file = QDir::temp().filePath("fission540-smoke.f540");
+    io::saveDesign(w.document(), file.toStdString());
+    if (!w.openFile(file)) {
+        ok = false;
+    }
+    QTest::qWait(400);
+    const double reopened = kernel::volume(w.document().body());
+    std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
+    ok = ok && near(reopened, cut, 1e-9) && w.document().timeline().size() == 4;
+    screenshot("8-reopened");
+    QFile::remove(file);
+
+    std::printf(ok ? "PASS\n" : "FAIL\n");
+    return ok ? 0 : 1;
+}

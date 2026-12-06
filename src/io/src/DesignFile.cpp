@@ -1,0 +1,447 @@
+#include "fission/io/DesignFile.h"
+
+#include "fission/core/Json.h"
+#include "fission/features/BoxFeature.h"
+#include "fission/features/ExtrudeFeature.h"
+#include "fission/features/ImportedBodyFeature.h"
+#include "fission/features/SketchFeature.h"
+#include "fission/kernel/Brep.h"
+
+#include <array>
+#include <cstdio>
+#include <fstream>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+
+namespace fission::io {
+
+using core::Json;
+
+namespace {
+
+constexpr const char* kFormat = "fission540-design";
+constexpr int kVersion = 1;
+
+// Enum <-> name tables. Names are what files contain; never renumber, only add.
+template <class E, std::size_t N> struct Names {
+    std::array<std::pair<E, const char*>, N> table;
+
+    [[nodiscard]] const char* name(E e) const {
+        for (const auto& [v, n] : table) {
+            if (v == e) {
+                return n;
+            }
+        }
+        throw std::runtime_error("unnamed enum value");
+    }
+    [[nodiscard]] E value(const std::string& s) const {
+        for (const auto& [v, n] : table) {
+            if (s == n) {
+                return v;
+            }
+        }
+        throw std::runtime_error("unknown value '" + s + "'");
+    }
+};
+
+using sketch::ConstraintType;
+using sketch::GeomType;
+using sketch::Role;
+
+constexpr Names<GeomType, 4> kGeomTypes{{{
+    {GeomType::Point, "point"},
+    {GeomType::Line, "line"},
+    {GeomType::Circle, "circle"},
+    {GeomType::Arc, "arc"},
+}}};
+
+constexpr Names<Role, 4> kRoles{{{
+    {Role::Edge, "edge"},
+    {Role::Start, "start"},
+    {Role::End, "end"},
+    {Role::Center, "center"},
+}}};
+
+constexpr Names<ConstraintType, 19> kConstraintTypes{{{
+    {ConstraintType::Coincident, "coincident"},
+    {ConstraintType::PointOnObject, "pointOnObject"},
+    {ConstraintType::Horizontal, "horizontal"},
+    {ConstraintType::Vertical, "vertical"},
+    {ConstraintType::Parallel, "parallel"},
+    {ConstraintType::Perpendicular, "perpendicular"},
+    {ConstraintType::Tangent, "tangent"},
+    {ConstraintType::Equal, "equal"},
+    {ConstraintType::Midpoint, "midpoint"},
+    {ConstraintType::Concentric, "concentric"},
+    {ConstraintType::Collinear, "collinear"},
+    {ConstraintType::Symmetric, "symmetric"},
+    {ConstraintType::Fix, "fix"},
+    {ConstraintType::Distance, "distance"},
+    {ConstraintType::DistanceX, "distanceX"},
+    {ConstraintType::DistanceY, "distanceY"},
+    {ConstraintType::Radius, "radius"},
+    {ConstraintType::Diameter, "diameter"},
+    {ConstraintType::Angle, "angle"},
+}}};
+
+constexpr Names<features::BodyOperation, 4> kOperations{{{
+    {features::BodyOperation::Join, "join"},
+    {features::BodyOperation::Cut, "cut"},
+    {features::BodyOperation::Intersect, "intersect"},
+    {features::BodyOperation::NewBody, "newBody"},
+}}};
+
+constexpr Names<features::ExtrudeFeature::Extent, 3> kExtents{{{
+    {features::ExtrudeFeature::Extent::OneSide, "oneSide"},
+    {features::ExtrudeFeature::Extent::Symmetric, "symmetric"},
+    {features::ExtrudeFeature::Extent::TwoSides, "twoSides"},
+}}};
+
+Json vec2(sketch::Vec2 v) {
+    Json a = Json::array();
+    a.push(v.x);
+    a.push(v.y);
+    return a;
+}
+
+sketch::Vec2 readVec2(const Json& j) {
+    const auto& items = j.items();
+    if (items.size() != 2) {
+        throw std::runtime_error("expected [x, y]");
+    }
+    return {items[0].number(), items[1].number()};
+}
+
+Json vec3(double x, double y, double z) {
+    Json a = Json::array();
+    a.push(x);
+    a.push(y);
+    a.push(z);
+    return a;
+}
+
+std::array<double, 3> readVec3(const Json& j) {
+    const auto& items = j.items();
+    if (items.size() != 3) {
+        throw std::runtime_error("expected [x, y, z]");
+    }
+    return {items[0].number(), items[1].number(), items[2].number()};
+}
+
+Json ref(sketch::Ref r) {
+    Json j = Json::object();
+    j["geom"] = r.geom;
+    j["role"] = kRoles.name(r.role);
+    return j;
+}
+
+sketch::Ref readRef(const Json& j) {
+    if (j.isNull()) {
+        return {};
+    }
+    return {j.at("geom").integer(), kRoles.value(j.at("role").string())};
+}
+
+Json writeSketch(const features::SketchFeature& f) {
+    Json j = Json::object();
+    const kernel::Plane& p = f.plane();
+    Json plane = Json::object();
+    plane["name"] = f.planeName();
+    plane["origin"] = vec3(p.origin.x, p.origin.y, p.origin.z);
+    plane["xDir"] = vec3(p.xDir.x, p.xDir.y, p.xDir.z);
+    plane["normal"] = vec3(p.normal.x, p.normal.y, p.normal.z);
+    j["plane"] = plane;
+    j["visible"] = f.isVisible();
+
+    Json geoms = Json::array();
+    for (const sketch::Geometry& g : f.sketch().geometries()) {
+        Json gj = Json::object();
+        gj["type"] = kGeomTypes.name(g.type);
+        switch (g.type) {
+        case GeomType::Point:
+            gj["a"] = vec2(g.a);
+            break;
+        case GeomType::Line:
+            gj["a"] = vec2(g.a);
+            gj["b"] = vec2(g.b);
+            break;
+        case GeomType::Circle:
+            gj["c"] = vec2(g.c);
+            gj["r"] = g.r;
+            break;
+        case GeomType::Arc:
+            gj["c"] = vec2(g.c);
+            gj["a"] = vec2(g.a);
+            gj["b"] = vec2(g.b);
+            break;
+        }
+        if (g.construction) {
+            gj["construction"] = true;
+        }
+        if (g.external) {
+            gj["external"] = true;
+        }
+        geoms.push(gj);
+    }
+    j["geometry"] = geoms;
+
+    Json cons = Json::array();
+    for (const sketch::Constraint& c : f.sketch().constraints()) {
+        Json cj = Json::object();
+        cj["type"] = kConstraintTypes.name(c.type);
+        cj["a"] = ref(c.a);
+        if (c.b.valid()) {
+            cj["b"] = ref(c.b);
+        }
+        if (c.c.valid()) {
+            cj["c"] = ref(c.c);
+        }
+        if (c.value != 0.0) {
+            cj["value"] = c.value;
+        }
+        if (c.value2 != 0.0) {
+            cj["value2"] = c.value2;
+        }
+        if (!c.driving) {
+            cj["driving"] = false;
+        }
+        if (c.labelOffset.x != 0.0 || c.labelOffset.y != 0.0) {
+            cj["labelOffset"] = vec2(c.labelOffset);
+        }
+        cons.push(cj);
+    }
+    j["constraints"] = cons;
+    return j;
+}
+
+std::unique_ptr<core::Feature> readSketch(const std::string& id, const std::string& name, const Json& j) {
+    const Json& pj = j.at("plane");
+    kernel::Plane plane;
+    const auto o = readVec3(pj.at("origin"));
+    const auto x = readVec3(pj.at("xDir"));
+    const auto n = readVec3(pj.at("normal"));
+    plane.origin = {o[0], o[1], o[2]};
+    plane.xDir = {x[0], x[1], x[2]};
+    plane.normal = {n[0], n[1], n[2]};
+    auto f = std::make_unique<features::SketchFeature>(id, name, plane, pj.string("name", ""));
+    f->setVisible(j.boolean("visible", true));
+
+    sketch::Sketch s;
+    s.geometries().clear(); // the file lists every geometry, the origin included
+    for (const Json& gj : j.at("geometry").items()) {
+        sketch::Geometry g;
+        g.type = kGeomTypes.value(gj.at("type").string());
+        if (gj.has("a")) {
+            g.a = readVec2(gj.at("a"));
+        }
+        if (gj.has("b")) {
+            g.b = readVec2(gj.at("b"));
+        }
+        if (gj.has("c")) {
+            g.c = readVec2(gj.at("c"));
+        }
+        g.r = gj.number("r", 0.0);
+        g.construction = gj.boolean("construction", false);
+        g.external = gj.boolean("external", false);
+        s.addGeometry(g);
+    }
+    for (const Json& cj : j.at("constraints").items()) {
+        sketch::Constraint c;
+        c.type = kConstraintTypes.value(cj.at("type").string());
+        c.a = readRef(cj.at("a"));
+        if (cj.has("b")) {
+            c.b = readRef(cj.at("b"));
+        }
+        if (cj.has("c")) {
+            c.c = readRef(cj.at("c"));
+        }
+        c.value = cj.number("value", 0.0);
+        c.value2 = cj.number("value2", 0.0);
+        c.driving = cj.boolean("driving", true);
+        if (cj.has("labelOffset")) {
+            c.labelOffset = readVec2(cj.at("labelOffset"));
+        }
+        const auto check = [&](sketch::Ref r) {
+            if (r.valid() && r.geom >= s.geometryCount()) {
+                throw std::runtime_error("constraint refers to missing geometry " + std::to_string(r.geom));
+            }
+        };
+        check(c.a);
+        check(c.b);
+        check(c.c);
+        s.addConstraint(c);
+    }
+    f->setSketch(std::move(s));
+    return f;
+}
+
+Json writeExtrude(const features::ExtrudeFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["sketch"] = p.sketchId;
+    Json profiles = Json::array();
+    for (const auto& r : p.profiles) {
+        profiles.push(vec2({r.u, r.v}));
+    }
+    j["profiles"] = profiles;
+    j["extent"] = kExtents.name(p.extent);
+    j["distance"] = p.distance;
+    j["distance2"] = p.distance2;
+    j["operation"] = kOperations.name(p.operation);
+    return j;
+}
+
+std::unique_ptr<core::Feature> readExtrude(const std::string& id, const std::string& name, const Json& j) {
+    features::ExtrudeFeature::Params p;
+    p.sketchId = j.at("sketch").string();
+    for (const Json& r : j.at("profiles").items()) {
+        const sketch::Vec2 v = readVec2(r);
+        p.profiles.push_back({v.x, v.y});
+    }
+    p.extent = kExtents.value(j.at("extent").string());
+    p.distance = j.at("distance").number();
+    p.distance2 = j.number("distance2", 10.0);
+    p.operation = kOperations.value(j.at("operation").string());
+    return std::make_unique<features::ExtrudeFeature>(id, name, p);
+}
+
+Json writeBox(const features::BoxFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["size"] = vec3(p.dx, p.dy, p.dz);
+    j["origin"] = vec3(p.origin.x, p.origin.y, p.origin.z);
+    j["operation"] = kOperations.name(p.operation);
+    return j;
+}
+
+std::unique_ptr<core::Feature> readBox(const std::string& id, const std::string& name, const Json& j) {
+    features::BoxFeature::Params p;
+    const auto size = readVec3(j.at("size"));
+    const auto origin = readVec3(j.at("origin"));
+    p.dx = size[0];
+    p.dy = size[1];
+    p.dz = size[2];
+    p.origin = {origin[0], origin[1], origin[2]};
+    p.operation = kOperations.value(j.at("operation").string());
+    return std::make_unique<features::BoxFeature>(id, name, p);
+}
+
+} // namespace
+
+std::string designToJson(const core::Document& document) {
+    Json root = Json::object();
+    root["format"] = kFormat;
+    root["version"] = kVersion;
+    root["nextId"] = document.idCounter();
+    const core::Timeline& timeline = document.timeline();
+    root["marker"] = static_cast<int>(timeline.marker());
+
+    Json list = Json::array();
+    for (std::size_t i = 0; i < timeline.size(); ++i) {
+        const core::Feature& f = timeline.at(i);
+        Json fj = Json::object();
+        fj["id"] = f.id();
+        fj["name"] = f.name();
+        if (f.isSuppressed()) {
+            fj["suppressed"] = true;
+        }
+        if (const auto* s = dynamic_cast<const features::SketchFeature*>(&f)) {
+            fj["type"] = "sketch";
+            fj["sketch"] = writeSketch(*s);
+        } else if (const auto* e = dynamic_cast<const features::ExtrudeFeature*>(&f)) {
+            fj["type"] = "extrude";
+            fj["extrude"] = writeExtrude(*e);
+        } else if (const auto* b = dynamic_cast<const features::BoxFeature*>(&f)) {
+            fj["type"] = "box";
+            fj["box"] = writeBox(*b);
+        } else if (const auto* imp = dynamic_cast<const features::ImportedBodyFeature*>(&f)) {
+            fj["type"] = "import";
+            Json ij = Json::object();
+            ij["source"] = imp->source();
+            ij["brep"] = kernel::toBrep(imp->shape());
+            fj["import"] = ij;
+        } else {
+            throw std::runtime_error("cannot save a " + f.typeName() + " feature");
+        }
+        list.push(fj);
+    }
+    root["features"] = list;
+    return root.dump();
+}
+
+void designFromJson(const std::string& text, core::Document& document) {
+    if (document.timeline().size() != 0) {
+        throw std::logic_error("designFromJson: document is not empty");
+    }
+    const Json root = Json::parse(text);
+    if (root.string("format", "") != kFormat) {
+        throw std::runtime_error("not a Fission540 design file");
+    }
+    const int version = root.at("version").integer();
+    if (version > kVersion) {
+        throw std::runtime_error("this design was saved by a newer Fission540 (file version " +
+                                 std::to_string(version) + ")");
+    }
+    core::Timeline& timeline = document.timeline();
+    for (const Json& fj : root.at("features").items()) {
+        const std::string type = fj.at("type").string();
+        const std::string id = fj.at("id").string();
+        const std::string name = fj.at("name").string();
+        std::unique_ptr<core::Feature> f;
+        try {
+            if (type == "sketch") {
+                f = readSketch(id, name, fj.at("sketch"));
+            } else if (type == "extrude") {
+                f = readExtrude(id, name, fj.at("extrude"));
+            } else if (type == "box") {
+                f = readBox(id, name, fj.at("box"));
+            } else if (type == "import") {
+                const Json& ij = fj.at("import");
+                f = std::make_unique<features::ImportedBodyFeature>(id, name, kernel::fromBrep(ij.at("brep").string()),
+                                                                    ij.string("source", ""));
+            } else {
+                throw std::runtime_error("unknown feature type '" + type + "'");
+            }
+        } catch (const std::exception& e) {
+            throw std::runtime_error(name + ": " + e.what());
+        }
+        f->setSuppressed(fj.boolean("suppressed", false));
+        timeline.insert(std::move(f));
+    }
+    timeline.setMarker(static_cast<std::size_t>(root.number("marker", static_cast<double>(timeline.size()))));
+    document.setIdCounter(root.at("nextId").integer());
+}
+
+void saveDesign(const core::Document& document, const std::string& path) {
+    const std::string text = designToJson(document);
+    // Write beside the target, then replace it, so a failed save keeps the old file.
+    const std::string temp = path + ".saving";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            throw std::runtime_error("cannot write " + temp);
+        }
+        out << text;
+        if (!out) {
+            throw std::runtime_error("write failed: " + temp);
+        }
+    }
+    if (std::rename(temp.c_str(), path.c_str()) != 0) {
+        std::remove(temp.c_str());
+        throw std::runtime_error("cannot replace " + path);
+    }
+}
+
+void loadDesign(const std::string& path, core::Document& document) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        throw std::runtime_error("cannot open " + path);
+    }
+    std::ostringstream text;
+    text << in.rdbuf();
+    designFromJson(text.str(), document);
+}
+
+} // namespace fission::io

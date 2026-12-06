@@ -10,7 +10,8 @@ ImportedBodyFeature::ImportedBodyFeature(std::string id, std::string name, kerne
     : core::Feature(std::move(id), std::move(name)), m_shape(std::move(shape)),
       m_source(std::move(source)) {}
 
-kernel::Shape ImportedBodyFeature::execute(const kernel::Shape& input) {
+kernel::Shape ImportedBodyFeature::execute(const kernel::Shape& input,
+                                           const core::ComputeContext& /*context*/) {
     if (m_shape.isNull()) {
         throw kernel::KernelError("Imported geometry is empty");
     }

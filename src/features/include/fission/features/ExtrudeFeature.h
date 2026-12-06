@@ -1,0 +1,56 @@
+#pragma once
+
+#include "fission/core/Feature.h"
+#include "fission/features/BodyOperation.h"
+
+#include <string>
+#include <vector>
+
+namespace fission::features {
+
+class SketchFeature;
+
+// Sweeps sketch profiles along the sketch plane's normal.
+class ExtrudeFeature : public core::Feature {
+public:
+    enum class Extent {
+        OneSide,   // 0 .. distance (negative goes the other way)
+        Symmetric, // -distance .. distance
+        TwoSides,  // -distance2 .. distance
+    };
+
+    // A profile, remembered by a point inside it (sketch coordinates). The point picks the
+    // same region again after the sketch is edited, as long as it stays inside it.
+    struct ProfileRef {
+        double u = 0.0;
+        double v = 0.0;
+    };
+
+    struct Params {
+        std::string sketchId;
+        std::vector<ProfileRef> profiles;
+        Extent extent = Extent::OneSide;
+        double distance = 10.0;
+        double distance2 = 10.0;
+        BodyOperation operation = BodyOperation::Join;
+    };
+
+    ExtrudeFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return "Extrude"; }
+
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    // The solid the feature adds or removes, before combining with the body. Used for
+    // previews; throws on failure.
+    static kernel::Shape buildTool(const SketchFeature& sketch, const Params& params);
+
+protected:
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+
+private:
+    Params m_params;
+};
+
+} // namespace fission::features

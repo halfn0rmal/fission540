@@ -1,15 +1,10 @@
 #pragma once
 
 #include "fission/core/Feature.h"
+#include "fission/features/BodyOperation.h"
 #include "fission/kernel/Primitives.h"
 
 namespace fission::features {
-
-enum class BodyOperation {
-    Join,
-    Cut,
-    Intersect,
-};
 
 // Placeholder primitive used until sketch + extrude exist (Phases 1-2).
 class BoxFeature : public core::Feature {
@@ -30,7 +25,7 @@ public:
     void setParams(const Params& params) { m_params = params; }
 
 protected:
-    kernel::Shape execute(const kernel::Shape& input) override;
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
 
 private:
     Params m_params;

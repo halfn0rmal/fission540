@@ -12,9 +12,10 @@ public:
 
     [[nodiscard]] std::string typeName() const override { return "Import"; }
     [[nodiscard]] const std::string& source() const { return m_source; }
+    [[nodiscard]] const kernel::Shape& shape() const { return m_shape; }
 
 protected:
-    kernel::Shape execute(const kernel::Shape& input) override;
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
 
 private:
     kernel::Shape m_shape;

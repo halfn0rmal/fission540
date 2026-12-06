@@ -9,10 +9,11 @@ add_library(fission_io
     src/F3dImport.cpp
     src/F3dDesign.cpp
     src/StepExport.cpp
+    src/DesignFile.cpp
 )
 add_library(Fission::io ALIAS fission_io)
 target_include_directories(fission_io PUBLIC include)
-target_link_libraries(fission_io PUBLIC Fission::kernel PRIVATE ZLIB::ZLIB PkgConfig::ZSTD)
+target_link_libraries(fission_io PUBLIC Fission::kernel Fission::features PRIVATE ZLIB::ZLIB PkgConfig::ZSTD)
 # OCCT 7.8 merged the four STEP toolkits into TKDESTEP.
 if(OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.8)
     set(FISSION_OCCT_STEP_LIBS TKDESTEP)

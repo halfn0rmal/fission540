@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace fission::core {
@@ -21,6 +22,10 @@ public:
     [[nodiscard]] std::size_t size() const { return m_features.size(); }
     [[nodiscard]] Feature& at(std::size_t index) { return *m_features.at(index); }
     [[nodiscard]] const Feature& at(std::size_t index) const { return *m_features.at(index); }
+
+    [[nodiscard]] const Feature* find(const std::string& id) const;
+    [[nodiscard]] Feature* find(const std::string& id);
+    [[nodiscard]] int indexOf(const Feature& feature) const;
 
     [[nodiscard]] std::size_t marker() const { return m_marker; }
     void setMarker(std::size_t marker);

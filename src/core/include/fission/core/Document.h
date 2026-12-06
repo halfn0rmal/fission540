@@ -18,6 +18,9 @@ public:
 
     // Unique feature id within this document, e.g. "f3".
     [[nodiscard]] std::string nextFeatureId();
+    // The counter behind nextFeatureId, kept in saved files.
+    [[nodiscard]] int idCounter() const { return m_nextId; }
+    void setIdCounter(int next) { m_nextId = next; }
 
 private:
     Timeline m_timeline;

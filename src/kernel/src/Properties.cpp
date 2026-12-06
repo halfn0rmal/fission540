@@ -2,13 +2,29 @@
 
 #include "fission/kernel/occt/Native.h"
 
+#include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <Bnd_Box.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 
+#include <cmath>
+
 namespace fission::kernel {
+
+double boundingSize(const Shape& shape) {
+    if (shape.isNull()) {
+        return 0.0;
+    }
+    Bnd_Box box;
+    BRepBndLib::Add(occt::native(shape), box);
+    if (box.IsVoid()) {
+        return 0.0;
+    }
+    return std::sqrt(box.SquareExtent());
+}
 
 double volume(const Shape& shape) {
     if (shape.isNull()) {

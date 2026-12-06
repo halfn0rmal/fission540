@@ -1,0 +1,486 @@
+#include "fission/ui/Theme.h"
+
+#include <QApplication>
+#include <QFont>
+#include <QHash>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPalette>
+#include <QPixmap>
+#include <QPolygonF>
+#include <QStyleFactory>
+
+#include <cmath>
+#include <functional>
+#include <numbers>
+#include <tuple>
+
+namespace fission::ui {
+namespace {
+
+// Palette shared by the icons.
+const QColor kInk(70, 74, 80);        // geometry
+const QColor kBlue(6, 150, 215);      // points, highlights
+const QColor kLightBlue(170, 214, 240);
+const QColor kOrange(232, 137, 43);   // constraints, construction
+const QColor kRed(214, 64, 52);
+const QColor kGreen(47, 158, 68);
+const QColor kFace(214, 219, 226);
+const QColor kFaceDark(176, 184, 194);
+
+using Draw = std::function<void(QPainter&)>;
+
+QPen pen(const QColor& c, double w = 2.0, Qt::PenStyle style = Qt::SolidLine) {
+    QPen p(c, w, style, Qt::RoundCap, Qt::RoundJoin);
+    if (style == Qt::DashLine) {
+        p.setDashPattern({2.0, 1.6});
+    }
+    return p;
+}
+
+void dot(QPainter& p, QPointF c, double r = 2.6, const QColor& fill = kBlue) {
+    p.setPen(QPen(Qt::white, 1.0));
+    p.setBrush(fill);
+    p.drawEllipse(c, r, r);
+    p.setBrush(Qt::NoBrush);
+}
+
+void arrowHead(QPainter& p, QPointF tip, QPointF from, double size = 4.5, const QColor& c = kInk) {
+    const QPointF d = tip - from;
+    const double len = std::hypot(d.x(), d.y());
+    if (len < 1e-6) {
+        return;
+    }
+    const QPointF u = d / len;
+    const QPointF n(-u.y(), u.x());
+    QPolygonF head;
+    head << tip << tip - u * size + n * size * 0.55 << tip - u * size - n * size * 0.55;
+    p.setPen(Qt::NoPen);
+    p.setBrush(c);
+    p.drawPolygon(head);
+    p.setBrush(Qt::NoBrush);
+}
+
+// An isometric block: top face, two side faces, outlined.
+void block(QPainter& p, QPointF base, double w, double h, const QColor& top) {
+    const QPointF ex(w * 0.5, w * 0.28);
+    const QPointF ey(-w * 0.5, w * 0.28);
+    const QPointF up(0, -h);
+    const QPointF b = base;                 // front-bottom corner
+    const QPolygonF left{b, b - ey, b - ey + up, b + up};
+    const QPolygonF right{b, b - ex, b - ex + up, b + up};
+    const QPolygonF lid{b + up, b - ex + up, b - ex - ey + up, b - ey + up};
+    p.setPen(pen(kInk, 1.4));
+    p.setBrush(kFaceDark);
+    p.drawPolygon(left);
+    p.setBrush(kFace);
+    p.drawPolygon(right);
+    p.setBrush(top);
+    p.drawPolygon(lid);
+    p.setBrush(Qt::NoBrush);
+}
+
+const QHash<QString, Draw>& drawings() {
+    static const QHash<QString, Draw> table = [] {
+        QHash<QString, Draw> d;
+
+        // --- sketch geometry ---
+        d["line"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(6, 25), QPointF(26, 7));
+            dot(p, {6, 25});
+            dot(p, {26, 7});
+        };
+        d["rectangle"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawRect(QRectF(5, 8, 22, 16));
+            dot(p, {5, 24});
+            dot(p, {27, 8});
+        };
+        d["circle"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawEllipse(QPointF(16, 16), 10.5, 10.5);
+            dot(p, {16, 16}, 2.2);
+        };
+        d["arc"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawArc(QRectF(5, 8, 22, 22), 0 * 16, 180 * 16);
+            dot(p, {5, 19});
+            dot(p, {27, 19});
+            dot(p, {16, 8});
+        };
+        d["point"] = [](QPainter& p) {
+            p.setPen(pen(kInk, 1.2, Qt::DashLine));
+            p.drawLine(QPointF(16, 6), QPointF(16, 26));
+            p.drawLine(QPointF(6, 16), QPointF(26, 16));
+            dot(p, {16, 16}, 3.4);
+        };
+        d["project"] = [](QPainter& p) {
+            // A block above a plane, its outline dropped onto the plane.
+            QPolygonF plane{{3, 25}, {16, 30}, {29, 25}, {16, 20}};
+            p.setPen(pen(kInk, 1.0));
+            p.setBrush(QColor(255, 236, 200));
+            p.drawPolygon(plane);
+            p.setBrush(Qt::NoBrush);
+            block(p, {16, 13}, 13, 6, kFace);
+            p.setPen(pen(kOrange, 1.1, Qt::DashLine));
+            p.drawLine(QPointF(9.5, 9.4), QPointF(9.5, 21.4));
+            p.drawLine(QPointF(22.5, 9.4), QPointF(22.5, 21.4));
+            p.setPen(pen(kBlue, 1.8));
+            p.drawPolygon(QPolygonF{{9.5, 25}, {16, 27.6}, {22.5, 25}, {16, 22.4}});
+        };
+        d["dimension"] = [](QPainter& p) {
+            p.setPen(pen(kInk, 1.4));
+            p.drawLine(QPointF(5, 9), QPointF(5, 25));
+            p.drawLine(QPointF(27, 9), QPointF(27, 25));
+            p.setPen(pen(kBlue, 1.4));
+            p.drawLine(QPointF(7, 18), QPointF(25, 18));
+            arrowHead(p, {6, 18}, {16, 18}, 4.5, kBlue);
+            arrowHead(p, {26, 18}, {16, 18}, 4.5, kBlue);
+            p.setPen(kInk);
+            QFont f = p.font();
+            f.setPixelSize(8);
+            f.setBold(true);
+            p.setFont(f);
+            p.drawText(QRectF(8, 6, 16, 10), Qt::AlignCenter, "10");
+        };
+
+        // --- modify ---
+        d["trim"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(11, 4), QPointF(11, 28));
+            p.drawLine(QPointF(21, 4), QPointF(21, 28));
+            p.drawLine(QPointF(4, 16), QPointF(11, 16));
+            p.drawLine(QPointF(21, 16), QPointF(28, 16));
+            p.setPen(pen(kRed, 1.6, Qt::DashLine));
+            p.drawLine(QPointF(12.5, 16), QPointF(19.5, 16));
+            p.setPen(pen(kRed, 1.4));
+            p.drawLine(QPointF(14, 11), QPointF(18, 7));
+            p.drawLine(QPointF(14, 7), QPointF(18, 11));
+        };
+        d["extend"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(26, 4), QPointF(26, 28));
+            p.drawLine(QPointF(4, 16), QPointF(13, 16));
+            p.setPen(pen(kBlue, 1.6, Qt::DashLine));
+            p.drawLine(QPointF(14, 16), QPointF(21, 16));
+            arrowHead(p, {25, 16}, {14, 16}, 5, kBlue);
+        };
+        d["construction"] = [](QPainter& p) {
+            p.setPen(pen(kOrange, 2.0, Qt::DashLine));
+            p.drawLine(QPointF(5, 26), QPointF(27, 6));
+            dot(p, {5, 26}, 2.4, kOrange);
+            dot(p, {27, 6}, 2.4, kOrange);
+        };
+        d["delete"] = [](QPainter& p) {
+            p.setPen(pen(kRed, 3.0));
+            p.drawLine(QPointF(9, 9), QPointF(23, 23));
+            p.drawLine(QPointF(23, 9), QPointF(9, 23));
+        };
+        d["undo"] = [](QPainter& p) {
+            QPainterPath path;
+            path.moveTo(25, 23);
+            path.cubicTo(25, 12, 18, 10, 9, 12);
+            p.setPen(pen(kInk, 2.2));
+            p.drawPath(path);
+            arrowHead(p, {6, 12.8}, {12, 11.5}, 7);
+        };
+        d["redo"] = [](QPainter& p) {
+            QPainterPath path;
+            path.moveTo(7, 23);
+            path.cubicTo(7, 12, 14, 10, 23, 12);
+            p.setPen(pen(kInk, 2.2));
+            p.drawPath(path);
+            arrowHead(p, {26, 12.8}, {20, 11.5}, 7);
+        };
+
+        // --- constraints: geometry in ink, the constraint mark in orange ---
+        d["coincident"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(4, 24), QPointF(16, 14));
+            p.drawLine(QPointF(16, 14), QPointF(28, 22));
+            dot(p, {16, 14}, 3.6, kOrange);
+        };
+        d["collinear"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(4, 24), QPointF(13, 17));
+            p.drawLine(QPointF(19, 12.4), QPointF(28, 5.4));
+            p.setPen(pen(kOrange, 1.2, Qt::DashLine));
+            p.drawLine(QPointF(13, 17), QPointF(19, 12.4));
+        };
+        d["concentric"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawEllipse(QPointF(16, 16), 11, 11);
+            p.drawEllipse(QPointF(16, 16), 5.5, 5.5);
+            dot(p, {16, 16}, 2.2, kOrange);
+        };
+        d["midpoint"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(4, 22), QPointF(28, 22));
+            p.drawLine(QPointF(16, 6), QPointF(16, 22));
+            p.setPen(Qt::NoPen);
+            p.setBrush(kOrange);
+            p.drawPolygon(QPolygonF{{16, 17}, {20.5, 22}, {16, 27}, {11.5, 22}});
+            p.setBrush(Qt::NoBrush);
+        };
+        d["fix"] = [](QPainter& p) {
+            p.setPen(pen(kOrange, 2.0));
+            p.drawRoundedRect(QRectF(8, 14, 16, 13), 2, 2);
+            p.drawArc(QRectF(11, 5, 10, 16), 0, 180 * 16);
+            p.setPen(Qt::NoPen);
+            p.setBrush(kOrange);
+            p.drawEllipse(QPointF(16, 20.5), 2, 2);
+            p.setBrush(Qt::NoBrush);
+        };
+        d["parallel"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(5, 21), QPointF(19, 5));
+            p.drawLine(QPointF(13, 27), QPointF(27, 11));
+            p.setPen(pen(kOrange, 1.6));
+            p.drawLine(QPointF(13, 17), QPointF(16.5, 20));
+        };
+        d["perpendicular"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(6, 26), QPointF(28, 26));
+            p.drawLine(QPointF(10, 4), QPointF(10, 26));
+            p.setPen(pen(kOrange, 1.6));
+            p.drawLine(QPointF(10, 19), QPointF(17, 19));
+            p.drawLine(QPointF(17, 19), QPointF(17, 26));
+        };
+        d["horizontal"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(4, 20), QPointF(28, 20));
+            dot(p, {4, 20}, 2.2);
+            dot(p, {28, 20}, 2.2);
+            p.setPen(pen(kOrange, 1.6));
+            QFont f = p.font();
+            f.setPixelSize(11);
+            f.setBold(true);
+            p.setFont(f);
+            p.setPen(kOrange);
+            p.drawText(QRectF(10, 2, 12, 14), Qt::AlignCenter, "H");
+        };
+        d["vertical"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(12, 4), QPointF(12, 28));
+            dot(p, {12, 4}, 2.2);
+            dot(p, {12, 28}, 2.2);
+            QFont f = p.font();
+            f.setPixelSize(11);
+            f.setBold(true);
+            p.setFont(f);
+            p.setPen(kOrange);
+            p.drawText(QRectF(16, 9, 12, 14), Qt::AlignCenter, "V");
+        };
+        d["tangent"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawEllipse(QPointF(16, 18), 8, 8);
+            p.drawLine(QPointF(3, 10), QPointF(29, 10));
+            dot(p, {16, 10}, 2.6, kOrange);
+        };
+        d["equal"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(4, 8), QPointF(28, 8));
+            p.drawLine(QPointF(4, 26), QPointF(28, 26));
+            p.setPen(pen(kOrange, 2.0));
+            p.drawLine(QPointF(10, 14.5), QPointF(22, 14.5));
+            p.drawLine(QPointF(10, 19.5), QPointF(22, 19.5));
+        };
+        d["symmetric"] = [](QPainter& p) {
+            p.setPen(pen(kOrange, 1.4, Qt::DashLine));
+            p.drawLine(QPointF(16, 3), QPointF(16, 29));
+            p.setPen(pen(kInk));
+            p.drawArc(QRectF(2, 8, 14, 16), 90 * 16, 180 * 16);
+            p.drawArc(QRectF(16, 8, 14, 16), 270 * 16, 180 * 16);
+            dot(p, {9, 24}, 2.2);
+            dot(p, {23, 24}, 2.2);
+        };
+
+        // --- solid ---
+        d["sketch"] = [](QPainter& p) {
+            QPolygonF plane{{2, 20}, {16, 27}, {30, 20}, {16, 13}};
+            p.setPen(pen(kInk, 1.2));
+            p.setBrush(QColor(255, 236, 200));
+            p.drawPolygon(plane);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.8));
+            p.drawPolygon(QPolygonF{{9, 20}, {16, 23.5}, {23, 20}, {16, 16.5}});
+            // pencil
+            p.save();
+            p.translate(20, 4);
+            p.rotate(45);
+            p.setPen(pen(kInk, 1.0));
+            p.setBrush(kOrange);
+            p.drawRect(QRectF(0, -2, 11, 4));
+            p.setBrush(kInk);
+            p.drawPolygon(QPolygonF{{11, -2}, {14.5, 0}, {11, 2}});
+            p.restore();
+        };
+        d["extrude"] = [](QPainter& p) {
+            block(p, {14, 28}, 18, 9, kLightBlue);
+            p.setPen(pen(kBlue, 2.0));
+            p.drawLine(QPointF(25, 22), QPointF(25, 8));
+            arrowHead(p, {25, 3}, {25, 10}, 6, kBlue);
+        };
+        d["box"] = [](QPainter& p) { block(p, {16, 29}, 22, 12, kLightBlue); };
+        d["import"] = [](QPainter& p) {
+            p.setPen(pen(kInk, 1.8));
+            p.drawPolyline(QPolygonF{{5, 18}, {5, 27}, {27, 27}, {27, 18}});
+            p.setPen(pen(kBlue, 2.2));
+            p.drawLine(QPointF(16, 4), QPointF(16, 17));
+            arrowHead(p, {16, 23}, {16, 15}, 7, kBlue);
+        };
+        d["finish"] = [](QPainter& p) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(kGreen);
+            p.drawEllipse(QPointF(16, 16), 13, 13);
+            p.setPen(pen(Qt::white, 3.2));
+            p.drawPolyline(QPolygonF{{9.5, 16.5}, {14, 21}, {22.5, 11.5}});
+        };
+        d["fit"] = [](QPainter& p) {
+            p.setPen(pen(kInk, 2.0));
+            for (const auto& [x, y, sx, sy] : {std::tuple{5, 5, 1, 1}, std::tuple{27, 5, -1, 1},
+                                               std::tuple{5, 27, 1, -1}, std::tuple{27, 27, -1, -1}}) {
+                p.drawLine(QPointF(x, y), QPointF(x + 6 * sx, y));
+                p.drawLine(QPointF(x, y), QPointF(x, y + 6 * sy));
+            }
+            block(p, {16, 23}, 12, 6, kLightBlue);
+        };
+        d["home"] = [](QPainter& p) {
+            p.setPen(pen(kInk, 2.0));
+            p.setBrush(kFace);
+            p.drawPolygon(QPolygonF{{5, 15}, {16, 5}, {27, 15}, {24, 15}, {24, 27}, {8, 27}, {8, 15}});
+            p.setBrush(kLightBlue);
+            p.drawRect(QRectF(13.5, 19, 5, 8));
+            p.setBrush(Qt::NoBrush);
+        };
+
+        // --- browser ---
+        d["folder"] = [](QPainter& p) {
+            p.setPen(pen(QColor(150, 120, 50), 1.2));
+            p.setBrush(QColor(240, 200, 100));
+            p.drawPolygon(QPolygonF{{3, 8}, {12, 8}, {15, 11}, {29, 11}, {29, 26}, {3, 26}});
+            p.setBrush(Qt::NoBrush);
+        };
+        d["origin"] = [](QPainter& p) {
+            p.setPen(pen(kRed, 2.0));
+            p.drawLine(QPointF(10, 22), QPointF(27, 22));
+            p.setPen(pen(kGreen, 2.0));
+            p.drawLine(QPointF(10, 22), QPointF(10, 5));
+            p.setPen(pen(kBlue, 2.0));
+            p.drawLine(QPointF(10, 22), QPointF(4, 28));
+            dot(p, {10, 22}, 2.6, kInk);
+        };
+        d["body"] = [](QPainter& p) { block(p, {16, 29}, 22, 12, kFace); };
+        return d;
+    }();
+    return table;
+}
+
+} // namespace
+
+QIcon icon(const QString& name) {
+    static QHash<QString, QIcon> cache;
+    if (const auto it = cache.constFind(name); it != cache.constEnd()) {
+        return *it;
+    }
+    const auto& table = drawings();
+    const auto it = table.constFind(name);
+    if (it == table.constEnd()) {
+        return {};
+    }
+    QIcon result;
+    for (const int px : {16, 24, 32, 48, 64}) {
+        QPixmap pixmap(px, px);
+        pixmap.fill(Qt::transparent);
+        QPainter p(&pixmap);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setRenderHint(QPainter::TextAntialiasing);
+        p.scale(px / 32.0, px / 32.0);
+        (*it)(p);
+        p.end();
+        result.addPixmap(pixmap);
+    }
+    cache.insert(name, result);
+    return result;
+}
+
+void applyTheme(QApplication& app) {
+    QApplication::setStyle(QStyleFactory::create("Fusion"));
+
+    QPalette pal;
+    pal.setColor(QPalette::Window, QColor(240, 240, 240));
+    pal.setColor(QPalette::WindowText, QColor(51, 51, 51));
+    pal.setColor(QPalette::Base, Qt::white);
+    pal.setColor(QPalette::AlternateBase, QColor(246, 246, 246));
+    pal.setColor(QPalette::Text, QColor(51, 51, 51));
+    pal.setColor(QPalette::Button, QColor(246, 246, 246));
+    pal.setColor(QPalette::ButtonText, QColor(51, 51, 51));
+    pal.setColor(QPalette::Highlight, kBlue);
+    pal.setColor(QPalette::HighlightedText, Qt::white);
+    pal.setColor(QPalette::ToolTipBase, QColor(255, 255, 255));
+    pal.setColor(QPalette::ToolTipText, QColor(51, 51, 51));
+    pal.setColor(QPalette::PlaceholderText, QColor(150, 150, 150));
+    pal.setColor(QPalette::Disabled, QPalette::WindowText, QColor(160, 160, 160));
+    pal.setColor(QPalette::Disabled, QPalette::Text, QColor(160, 160, 160));
+    pal.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(160, 160, 160));
+    QApplication::setPalette(pal);
+
+    QFont font = QApplication::font();
+    font.setPixelSize(12);
+    QApplication::setFont(font);
+
+    app.setStyleSheet(R"(
+QMainWindow::separator { background: #d6d6d6; width: 1px; height: 1px; }
+QMenuBar { background: #f7f7f7; border-bottom: 1px solid #dcdcdc; padding: 1px 4px; }
+QMenuBar::item { padding: 3px 9px; background: transparent; }
+QMenuBar::item:selected { background: #e3eef7; }
+QMenu { background: #ffffff; border: 1px solid #c8c8c8; padding: 3px 0; }
+QMenu::item { padding: 4px 26px 4px 26px; }
+QMenu::item:selected { background: #0696d7; color: white; }
+QMenu::item:disabled { color: #a0a0a0; }
+QMenu::separator { height: 1px; background: #e2e2e2; margin: 3px 8px; }
+QMenu::icon { padding-left: 6px; }
+
+QToolBar[ribbon="true"] { background: #fbfbfb; border: none; border-bottom: 1px solid #d4d4d4; padding: 0; spacing: 0; }
+QWidget#ribbonTabs { background: #eeeeee; border-bottom: 1px solid #dadada; }
+QLabel[ribbonTab="true"] { color: #6b6b6b; font-size: 11px; font-weight: 600; padding: 4px 12px 3px 12px; }
+QLabel[ribbonTab="active"] { color: #0696d7; font-size: 11px; font-weight: 600; padding: 4px 12px 1px 12px;
+                             background: #fbfbfb; border-bottom: 2px solid #0696d7; }
+QToolButton[ribbonTool="true"] { border: 1px solid transparent; border-radius: 3px; padding: 3px; background: transparent; }
+QToolButton[ribbonTool="true"]:hover { background: #e5f1fb; border-color: #b9dcf3; }
+QToolButton[ribbonTool="true"]:checked { background: #cfe7f7; border-color: #8cc6ea; }
+QToolButton[ribbonTool="true"]:disabled { background: transparent; }
+QToolButton[ribbonGroup="true"] { border: none; color: #555555; font-size: 10px; font-weight: 600; padding: 0 4px 2px 4px; background: transparent; }
+QToolButton[ribbonGroup="true"]:hover { color: #0696d7; }
+QToolButton[ribbonGroup="true"]::menu-indicator { image: none; width: 0; }
+QToolButton[ribbonGroup="finish"] { border: none; color: #2f9e44; font-size: 10px; font-weight: 700; padding: 0 4px 2px 4px; background: transparent; }
+QFrame[ribbonDivider="true"] { color: #e0e0e0; }
+QToolButton#workspace { border: 1px solid #c9c9c9; border-radius: 3px; background: #ffffff; padding: 3px 8px;
+                        font-weight: 600; font-size: 11px; color: #333; }
+QToolButton#workspace::menu-indicator { subcontrol-position: right center; right: 4px; }
+
+QDockWidget { titlebar-close-icon: none; font-size: 11px; }
+QDockWidget::title { background: #f0f0f0; padding: 4px 8px; border-bottom: 1px solid #dddddd; }
+QTreeWidget { background: #ffffff; border: none; outline: 0; }
+QTreeWidget::item { padding: 2px 0; }
+QTreeWidget::item:hover { background: #eef6fc; }
+QTreeWidget::item:selected { background: #cfe7f7; color: #222; }
+QTreeWidget::indicator { width: 10px; height: 10px; border: 1px solid #9a9a9a; border-radius: 2px; background: #ffffff; }
+QTreeWidget::indicator:checked { background: #0696d7; border-color: #0478ad; }
+QListWidget#timeline { background: #f3f3f3; border: none; border-top: 1px solid #d4d4d4; outline: 0; }
+QListWidget#timeline::item { border: 1px solid transparent; border-radius: 3px; padding: 1px; }
+QListWidget#timeline::item:hover { background: #e5f1fb; border-color: #b9dcf3; }
+QListWidget#timeline::item:selected { background: #cfe7f7; border-color: #8cc6ea; }
+QWidget#timelineBar { background: #f3f3f3; border-top: 1px solid #d4d4d4; }
+QToolButton[timelineControl="true"] { border: none; padding: 2px; border-radius: 2px; color: #555; font-size: 11px; }
+QToolButton[timelineControl="true"]:hover { background: #e2e2e2; }
+
+QStatusBar { background: #f7f7f7; border-top: 1px solid #dcdcdc; color: #555; font-size: 11px; }
+QStatusBar::item { border: none; }
+QToolTip { background: #ffffff; color: #333333; border: 1px solid #c0c0c0; padding: 4px; }
+QDialog { background: #f5f5f5; }
+)");
+}
+
+} // namespace fission::ui

@@ -20,6 +20,7 @@ find_package(OpenCASCADE REQUIRED)
 message(STATUS "OpenCASCADE ${OpenCASCADE_VERSION} at ${OpenCASCADE_INSTALL_PREFIX}")
 
 add_subdirectory(src/kernel)
+add_subdirectory(src/sketch)
 add_subdirectory(src/core)
 add_subdirectory(src/features)
 add_subdirectory(src/io)

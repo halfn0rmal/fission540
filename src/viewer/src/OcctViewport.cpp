@@ -2,13 +2,21 @@
 
 #include "fission/kernel/occt/Native.h"
 
+#include <AIS_TextLabel.hxx>
+#include <Aspect_Grid.hxx>
 #include <AIS_ViewCube.hxx>
 #include <Aspect_DisplayConnection.hxx>
 #include <Font_FontMgr.hxx>
 #include <Graphic3d_TransformPers.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <gp_Lin.hxx>
 #include <OpenGl_GraphicDriver.hxx>
 #include <Prs3d_Drawer.hxx>
+#include <Prs3d_LineAspect.hxx>
+#include <Prs3d_PointAspect.hxx>
 #include <Quantity_Color.hxx>
+#include <StdSelect_BRepOwner.hxx>
+#include <TCollection_ExtendedString.hxx>
 #include <Xw_Window.hxx>
 
 #include <QFont>
@@ -16,6 +24,7 @@
 #include <QMouseEvent>
 #include <QWheelEvent>
 
+#include <cmath>
 #include <utility>
 
 namespace fission::viewer {
@@ -70,6 +79,10 @@ Aspect_VKeyFlags toOcctModifiers(Qt::KeyboardModifiers modifiers) {
     return result;
 }
 
+Quantity_Color toColor(const QColor& c) { return {c.redF(), c.greenF(), c.blueF(), Quantity_TOC_sRGB}; }
+
+gp_Pnt toPnt(const kernel::Point3& p) { return {p.x, p.y, p.z}; }
+
 } // namespace
 
 OcctViewport::OcctViewport(QWidget* parent) : QWidget(parent) {
@@ -92,7 +105,14 @@ void OcctViewport::configureMouseGestures() {
     const unsigned int shiftMiddle = static_cast<unsigned int>(Aspect_VKeyMouse_MiddleButton) |
                                      static_cast<unsigned int>(Aspect_VKeyFlags_SHIFT);
     myMouseGestureMap.Bind(shiftMiddle, AIS_MouseGesture_RotateOrbit);
+    // Right-drag orbits too. The right button only reaches OCCT once it has moved past
+    // kClickSlop, so a plain right click stays a click.
+    myMouseGestureMap.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_RotateOrbit);
     SetAllowRotation(true);
+    // As in Fusion: orbit around the model point under the cursor where the drag started
+    // (see PickPoint), or the middle of the model when starting over empty space.
+    SetRotationMode(AIS_RotationMode_PickLast);
+    SetShowRotateCenter(true);
 }
 
 void OcctViewport::initViewer() {
@@ -119,11 +139,12 @@ void OcctViewport::initViewer() {
         window->Map();
     }
 
-    m_view->SetBgGradientColors(Quantity_Color(0.86, 0.88, 0.92, Quantity_TOC_RGB),
-                                Quantity_Color(0.62, 0.66, 0.72, Quantity_TOC_RGB),
+    m_view->SetBgGradientColors(Quantity_Color(0.62, 0.64, 0.67, Quantity_TOC_sRGB),
+                                Quantity_Color(0.45, 0.47, 0.50, Quantity_TOC_sRGB),
                                 Aspect_GradientFillMethod_Vertical, false);
     m_view->SetProj(V3d_XposYnegZpos);
     m_view->Camera()->SetProjectionType(Graphic3d_Camera::Projection_Perspective);
+    m_view->SetSize(250.0);
 
     Handle(AIS_ViewCube) cube = new AIS_ViewCube();
     cube->SetSize(55.0);
@@ -134,27 +155,205 @@ void OcctViewport::initViewer() {
 
     m_view->MustBeResized();
 
-    if (!m_pendingBody.isNull()) {
-        setBody(m_pendingBody);
-        m_pendingBody = {};
+    auto pending = std::move(m_pending);
+    m_pending.clear();
+    for (auto& [name, layer] : pending) {
+        setLayer(name, layer.items, layer.labels);
     }
 }
 
-void OcctViewport::setBody(const kernel::Shape& body) {
-    if (m_context.IsNull()) {
-        m_pendingBody = body;
+void OcctViewport::setBody(const kernel::Shape& body, bool pickFaces) {
+    if (body.isNull()) {
+        clearLayer("body");
         return;
     }
-    if (!m_bodyPresentation.IsNull()) {
-        m_context->Remove(m_bodyPresentation, false);
-        m_bodyPresentation.Nullify();
+    DisplayItem item;
+    item.shape = body;
+    item.style.shaded = true;
+    item.style.onTop = false;
+    item.style.color = QColor(184, 189, 196);
+    item.style.pickable = pickFaces;
+    item.style.pickFaces = pickFaces;
+    setLayer("body", {item});
+}
+
+void OcctViewport::removeLayer(const QString& layer) {
+    const auto it = m_layers.find(layer);
+    if (it == m_layers.end()) {
+        return;
     }
-    if (!body.isNull()) {
-        m_bodyPresentation = new AIS_Shape(kernel::occt::native(body));
-        m_bodyPresentation->SetColor(Quantity_Color(0.72, 0.74, 0.77, Quantity_TOC_RGB));
-        m_context->Display(m_bodyPresentation, AIS_Shaded, 0, false);
+    for (const auto& obj : it->second) {
+        m_tags.erase(obj.get());
+        m_context->Remove(obj, false);
     }
-    fitAll();
+    m_layers.erase(it);
+}
+
+void OcctViewport::clearLayer(const QString& layer) {
+    if (m_context.IsNull()) {
+        m_pending.erase(layer);
+        return;
+    }
+    removeLayer(layer);
+    m_context->UpdateCurrentViewer();
+    update();
+}
+
+void OcctViewport::setLayer(const QString& layer, const std::vector<DisplayItem>& items,
+                            const std::vector<DisplayLabel>& labels) {
+    if (m_context.IsNull()) {
+        m_pending[layer] = {items, labels};
+        return;
+    }
+    removeLayer(layer);
+    auto& objects = m_layers[layer];
+
+    for (const DisplayItem& item : items) {
+        if (item.shape.isNull()) {
+            continue;
+        }
+        const DisplayStyle& st = item.style;
+        Handle(AIS_Shape) obj = new AIS_Shape(kernel::occt::native(item.shape));
+        const Quantity_Color color = toColor(st.color);
+        obj->SetColor(color);
+        obj->SetWidth(st.lineWidth);
+        const Handle(Prs3d_Drawer)& drawer = obj->Attributes();
+        if (st.dashed) {
+            for (const Handle(Prs3d_LineAspect)& aspect :
+                 {drawer->WireAspect(), drawer->LineAspect(), drawer->FreeBoundaryAspect(),
+                  drawer->UnFreeBoundaryAspect()}) {
+                if (!aspect.IsNull()) {
+                    aspect->SetTypeOfLine(Aspect_TOL_DASH);
+                }
+            }
+        }
+        drawer->SetPointAspect(new Prs3d_PointAspect(Aspect_TOM_BALL, color, st.pointSize));
+        if (st.shaded && st.transparency > 0.0) {
+            drawer->SetFaceBoundaryDraw(false);
+            obj->SetTransparency(st.transparency);
+        }
+        const int selectionMode =
+            !st.pickable ? -1 : (st.pickFaces ? AIS_Shape::SelectionMode(TopAbs_FACE) : 0);
+        m_context->Display(obj, st.shaded ? AIS_Shaded : AIS_WireFrame, selectionMode, false);
+        if (st.onTop) {
+            m_context->SetZLayer(obj, Graphic3d_ZLayerId_Topmost);
+        }
+        if (st.pickable) {
+            Pick tag;
+            tag.layer = layer;
+            tag.tag = st.tag;
+            m_tags[obj.get()] = tag;
+        }
+        objects.push_back(obj);
+    }
+
+    for (const DisplayLabel& label : labels) {
+        Handle(AIS_TextLabel) text = new AIS_TextLabel();
+        text->SetText(TCollection_ExtendedString(label.text.toUtf8().constData(), true));
+        text->SetPosition(toPnt(label.position));
+        text->SetColor(toColor(label.color));
+        text->SetHeight(14.0);
+        text->SetFont("sans-serif");
+        text->SetHJustification(Graphic3d_HTA_CENTER);
+        text->SetVJustification(Graphic3d_VTA_CENTER);
+        m_context->Display(text, 0, -1, false);
+        m_context->SetZLayer(text, Graphic3d_ZLayerId_Topmost);
+        objects.push_back(text);
+    }
+    m_context->UpdateCurrentViewer();
+    update();
+}
+
+std::optional<Pick> OcctViewport::pickAt(const QPoint& pos) {
+    if (m_view.IsNull()) {
+        return std::nullopt;
+    }
+    const Graphic3d_Vec2i px = toPixels(pos);
+    m_context->MoveTo(px.x(), px.y(), m_view, false);
+    if (!m_context->HasDetected()) {
+        return std::nullopt;
+    }
+    const auto it = m_tags.find(m_context->DetectedInteractive().get());
+    if (it == m_tags.end()) {
+        return std::nullopt;
+    }
+    Pick pick = it->second;
+    if (const auto owner = Handle(StdSelect_BRepOwner)::DownCast(m_context->DetectedOwner());
+        !owner.IsNull() && owner->HasShape()) {
+        if (owner->Shape().ShapeType() == TopAbs_FACE) {
+            pick.face = kernel::occt::wrap(owner->Shape());
+        } else if (owner->Shape().ShapeType() == TopAbs_EDGE) {
+            pick.edge = kernel::occt::wrap(owner->Shape());
+        }
+    }
+    return pick;
+}
+
+// The orbit pivot: the nearest face of anything displayed under the cursor, else (while
+// sketching) the point on the sketch plane. Our own ray cast rather than OCCT's selector,
+// which also has to work in the orthographic sketch view.
+bool OcctViewport::PickPoint(gp_Pnt& thePnt, const Handle(AIS_InteractiveContext)& /*theCtx*/,
+                             const Handle(V3d_View)& theView, const Graphic3d_Vec2i& theCursor,
+                             bool /*theToStickToPickRay*/) {
+    double x = 0;
+    double y = 0;
+    double z = 0;
+    double vx = 0;
+    double vy = 0;
+    double vz = 0;
+    theView->ConvertWithProj(theCursor.x(), theCursor.y(), x, y, z, vx, vy, vz);
+    const gp_Vec ray(vx, vy, vz);
+    if (ray.Magnitude() < 1e-12) {
+        return false;
+    }
+    const gp_Lin line(gp_Pnt(x, y, z), gp_Dir(ray));
+    const gp_Dir forward = theView->Camera()->Direction();
+    const gp_Pnt eye = theView->Camera()->Eye();
+    std::optional<double> best;
+    for (const auto& [layer, objects] : m_layers) {
+        for (const Handle(AIS_InteractiveObject)& obj : objects) {
+            const auto shape = Handle(AIS_Shape)::DownCast(obj);
+            if (shape.IsNull() || !m_context->IsDisplayed(shape)) {
+                continue;
+            }
+            IntCurvesFace_ShapeIntersector hits;
+            hits.Load(shape->Shape(), 1e-6);
+            hits.Perform(line, -1e12, 1e12);
+            if (!hits.IsDone()) {
+                continue;
+            }
+            for (int i = 1; i <= hits.NbPnt(); ++i) {
+                const gp_Pnt p = hits.Pnt(i);
+                const double depth = gp_Vec(eye, p).Dot(gp_Vec(forward));
+                if (!best || depth < *best) {
+                    best = depth;
+                    thePnt = p;
+                }
+            }
+        }
+    }
+    if (best) {
+        return true;
+    }
+    if (m_plane) {
+        const QPointF widget(theCursor.x() / devicePixelRatioF(), theCursor.y() / devicePixelRatioF());
+        if (const auto uv = toPlane(widget.toPoint())) {
+            const kernel::Point3 p = m_plane->toWorld(uv->x(), uv->y());
+            thePnt = gp_Pnt(p.x, p.y, p.z);
+            return true;
+        }
+    }
+    return false;
+}
+
+void OcctViewport::homeView() {
+    if (m_view.IsNull()) {
+        return;
+    }
+    m_view->SetProj(V3d_XposYnegZpos);
+    m_view->SetUp(0.0, 0.0, 1.0);
+    m_view->FitAll(0.2, false);
+    update();
 }
 
 void OcctViewport::fitAll() {
@@ -165,6 +364,119 @@ void OcctViewport::fitAll() {
     update();
 }
 
+void OcctViewport::beginPlaneInput(const kernel::Plane& plane) {
+    m_plane = plane;
+    if (m_view.IsNull()) {
+        return; // applied in showEvent
+    }
+    m_savedProjection = m_view->Camera()->ProjectionType();
+    m_view->Camera()->SetProjectionType(Graphic3d_Camera::Projection_Orthographic);
+    const kernel::Vec3 up = plane.yDir();
+    m_view->SetProj(plane.normal.x, plane.normal.y, plane.normal.z);
+    m_view->SetUp(up.x, up.y, up.z);
+    if (m_layers.count("body") != 0) {
+        m_view->FitAll(0.3, false);
+    } else {
+        m_view->SetAt(plane.origin.x, plane.origin.y, plane.origin.z);
+        m_view->SetSize(150.0);
+    }
+    const gp_Ax3 ax(gp_Pnt(plane.origin.x, plane.origin.y, plane.origin.z),
+                    gp_Dir(plane.normal.x, plane.normal.y, plane.normal.z),
+                    gp_Dir(plane.xDir.x, plane.xDir.y, plane.xDir.z));
+    m_viewer->SetPrivilegedPlane(ax);
+    m_viewer->ActivateGrid(Aspect_GT_Rectangular, Aspect_GDM_Lines);
+    m_viewer->Grid()->SetColors(Quantity_Color(0.55, 0.57, 0.60, Quantity_TOC_sRGB),
+                                Quantity_Color(0.40, 0.42, 0.45, Quantity_TOC_sRGB));
+    m_gridStep = 0.0;
+    updateGrid();
+    update();
+}
+
+void OcctViewport::endPlaneInput() {
+    m_plane.reset();
+    if (!m_view.IsNull()) {
+        m_viewer->DeactivateGrid();
+        // Back to perspective: the orthographic fit left the eye arbitrarily close, so refit.
+        m_view->Camera()->SetProjectionType(m_savedProjection);
+        m_view->FitAll(0.2, false);
+        update();
+    }
+}
+
+// Grid spacing follows the zoom: the smallest 1/2/5 x 10^n step at least ~12 px apart,
+// with every tenth line drawn heavier.
+void OcctViewport::updateGrid() {
+    if (!m_plane || m_view.IsNull()) {
+        return;
+    }
+    const double raw = planePixelSize() * 12.0;
+    if (!(raw > 0.0)) {
+        return;
+    }
+    const double decade = std::pow(10.0, std::floor(std::log10(raw)));
+    double step = decade * 10.0;
+    for (const double m : {1.0, 2.0, 5.0}) {
+        if (decade * m >= raw) {
+            step = decade * m;
+            break;
+        }
+    }
+    if (step == m_gridStep) {
+        return;
+    }
+    m_gridStep = step;
+    m_viewer->SetRectangularGridValues(0.0, 0.0, step, step, 0.0);
+    m_viewer->SetRectangularGridGraphicValues(step * 400.0, step * 400.0, 0.0);
+}
+
+std::optional<QPointF> OcctViewport::toPlane(const QPoint& pos) const {
+    if (!m_plane || m_view.IsNull()) {
+        return std::nullopt;
+    }
+    const Graphic3d_Vec2i px = toPixels(pos);
+    double x = 0;
+    double y = 0;
+    double z = 0;
+    double vx = 0;
+    double vy = 0;
+    double vz = 0;
+    m_view->ConvertWithProj(px.x(), px.y(), x, y, z, vx, vy, vz);
+    const kernel::Plane& pl = *m_plane;
+    const double denom = pl.normal.x * vx + pl.normal.y * vy + pl.normal.z * vz;
+    if (std::abs(denom) < 1e-9) {
+        return std::nullopt;
+    }
+    const double t = (pl.normal.x * (pl.origin.x - x) + pl.normal.y * (pl.origin.y - y) +
+                      pl.normal.z * (pl.origin.z - z)) /
+                     denom;
+    const double dx = x + t * vx - pl.origin.x;
+    const double dy = y + t * vy - pl.origin.y;
+    const double dz = z + t * vz - pl.origin.z;
+    const kernel::Vec3 yd = pl.yDir();
+    return QPointF(dx * pl.xDir.x + dy * pl.xDir.y + dz * pl.xDir.z, dx * yd.x + dy * yd.y + dz * yd.z);
+}
+
+QPoint OcctViewport::toWidget(const kernel::Point3& point) const {
+    if (m_view.IsNull()) {
+        return {};
+    }
+    int x = 0;
+    int y = 0;
+    m_view->Convert(point.x, point.y, point.z, x, y);
+    const qreal ratio = devicePixelRatioF();
+    return {static_cast<int>(std::lround(x / ratio)), static_cast<int>(std::lround(y / ratio))};
+}
+
+double OcctViewport::planePixelSize() const {
+    const QPoint c(width() / 2, height() / 2);
+    const auto a = toPlane(c);
+    const auto b = toPlane(c + QPoint(10, 0));
+    if (!a || !b) {
+        return 1.0;
+    }
+    return std::hypot(b->x() - a->x(), b->y() - a->y()) / 10.0;
+}
+
 Graphic3d_Vec2i OcctViewport::toPixels(const QPointF& pos) const {
     const qreal ratio = devicePixelRatioF();
     return Graphic3d_Vec2i(static_cast<int>(pos.x() * ratio), static_cast<int>(pos.y() * ratio));
@@ -173,6 +485,9 @@ Graphic3d_Vec2i OcctViewport::toPixels(const QPointF& pos) const {
 void OcctViewport::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     initViewer();
+    if (m_plane) {
+        beginPlaneInput(*m_plane);
+    }
 }
 
 void OcctViewport::paintEvent(QPaintEvent* /*event*/) {
@@ -192,8 +507,41 @@ void OcctViewport::resizeEvent(QResizeEvent* /*event*/) {
 void OcctViewport::handleViewRedraw(const Handle(AIS_InteractiveContext)& context,
                                     const Handle(V3d_View)& view) {
     AIS_ViewController::handleViewRedraw(context, view);
+    if (m_plane) {
+        updateGrid(); // after zooming
+    }
     if (myToAskNextFrame) {
         update(); // keep animating (ViewCube camera transitions)
+    }
+}
+
+// The application keeps its own selection (see `clicked`); AIS selection would only
+// leave stale highlights behind.
+void OcctViewport::OnSelectionChanged(const Handle(AIS_InteractiveContext)& context,
+                                      const Handle(V3d_View)& /*view*/) {
+    context->ClearSelected(false);
+}
+
+namespace {
+constexpr int kClickSlop = 5; // px of movement before a press becomes a drag
+}
+
+// Passes buttons to the OCCT controller. While sketching, left belongs to the sketch
+// editor. Right goes through only once it has become an orbit drag.
+Qt::MouseButtons OcctViewport::navigationButtons(Qt::MouseButtons buttons) const {
+    if (m_plane) {
+        buttons &= ~Qt::LeftButton;
+    }
+    if (!m_rightDragging) {
+        buttons &= ~Qt::RightButton;
+    }
+    return buttons;
+}
+
+void OcctViewport::forwardButtons(QMouseEvent* event) {
+    if (UpdateMouseButtons(toPixels(event->position()), toOcctButtons(navigationButtons(event->buttons())),
+                           toOcctModifiers(event->modifiers()), false)) {
+        update();
     }
 }
 
@@ -201,19 +549,53 @@ void OcctViewport::mousePressEvent(QMouseEvent* event) {
     if (m_view.IsNull()) {
         return;
     }
-    if (UpdateMouseButtons(toPixels(event->position()), toOcctButtons(event->buttons()),
-                           toOcctModifiers(event->modifiers()), false)) {
-        update();
+    if (m_plane && event->button() == Qt::LeftButton) {
+        if (const auto uv = toPlane(event->pos())) {
+            emit planePressed(*uv, event->button(), event->modifiers());
+        }
     }
+    if (event->button() == Qt::LeftButton) {
+        m_pressPos = event->pos();
+        m_leftDown = true;
+    }
+    if (event->button() == Qt::RightButton) {
+        m_rightPressPos = event->pos();
+        m_rightDown = true;
+        m_rightDragging = false;
+    }
+    forwardButtons(event);
 }
 
 void OcctViewport::mouseReleaseEvent(QMouseEvent* event) {
     if (m_view.IsNull()) {
         return;
     }
-    if (UpdateMouseButtons(toPixels(event->position()), toOcctButtons(event->buttons()),
-                           toOcctModifiers(event->modifiers()), false)) {
-        update();
+    if (m_plane && event->button() == Qt::LeftButton) {
+        if (const auto uv = toPlane(event->pos())) {
+            emit planeReleased(*uv, event->button(), event->modifiers());
+        }
+    }
+    bool rightClick = false;
+    if (event->button() == Qt::RightButton && m_rightDown) {
+        rightClick = !m_rightDragging;
+        m_rightDown = false;
+        m_rightDragging = false;
+    }
+    forwardButtons(event);
+    if (event->button() == Qt::LeftButton && m_leftDown) {
+        m_leftDown = false;
+        if (!m_plane && (event->pos() - m_pressPos).manhattanLength() < kClickSlop) {
+            emit clicked(event->pos(), event->modifiers());
+        }
+    }
+    if (rightClick) {
+        emit rightClicked(m_rightPressPos, event->modifiers());
+        if (m_plane) {
+            if (const auto uv = toPlane(m_rightPressPos)) {
+                emit planePressed(*uv, Qt::RightButton, event->modifiers());
+                emit planeReleased(*uv, Qt::RightButton, event->modifiers());
+            }
+        }
     }
 }
 
@@ -221,10 +603,40 @@ void OcctViewport::mouseMoveEvent(QMouseEvent* event) {
     if (m_view.IsNull()) {
         return;
     }
-    if (UpdateMousePosition(toPixels(event->position()), toOcctButtons(event->buttons()),
+    if (m_rightDown && !m_rightDragging && (event->buttons() & Qt::RightButton) &&
+        (event->pos() - m_rightPressPos).manhattanLength() >= kClickSlop) {
+        // Start the orbit from where the button went down, so the first step isn't a jump.
+        m_rightDragging = true;
+        UpdateMouseButtons(toPixels(QPointF(m_rightPressPos)), toOcctButtons(navigationButtons(event->buttons())),
+                           toOcctModifiers(event->modifiers()), false);
+    }
+    if (m_plane) {
+        if (const auto uv = toPlane(event->pos())) {
+            emit planeMoved(*uv, event->buttons() & ~Qt::RightButton, event->modifiers());
+        }
+    }
+    if (UpdateMousePosition(toPixels(event->position()), toOcctButtons(navigationButtons(event->buttons())),
                             toOcctModifiers(event->modifiers()), false)) {
         update();
     }
+}
+
+void OcctViewport::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::MiddleButton) {
+        // Fusion: double-click the wheel to fit, keeping the direction.
+        if (!m_view.IsNull()) {
+            m_view->FitAll(0.2, false);
+            update();
+        }
+        return;
+    }
+    if (m_plane && event->button() == Qt::LeftButton) {
+        if (const auto uv = toPlane(event->pos())) {
+            emit planeDoubleClicked(*uv);
+        }
+        return;
+    }
+    mousePressEvent(event);
 }
 
 void OcctViewport::wheelEvent(QWheelEvent* event) {

@@ -6,6 +6,16 @@
 
 namespace fission::core {
 
+class Feature;
+
+// What a feature can see while it computes: the features before it in the timeline.
+class ComputeContext {
+public:
+    virtual ~ComputeContext() = default;
+    // An active (computed, not suppressed) feature earlier in the timeline, or null.
+    [[nodiscard]] virtual const Feature* earlier(const std::string& id) const = 0;
+};
+
 enum class FeatureState {
     NotComputed,
     Ok,
@@ -37,11 +47,11 @@ public:
 
     // Runs the feature, recording state and error. Returns the resulting body,
     // or `input` unchanged if the feature failed.
-    kernel::Shape compute(const kernel::Shape& input);
+    kernel::Shape compute(const kernel::Shape& input, const ComputeContext& context);
 
 protected:
     // Implementations throw on failure.
-    virtual kernel::Shape execute(const kernel::Shape& input) = 0;
+    virtual kernel::Shape execute(const kernel::Shape& input, const ComputeContext& context) = 0;
 
 private:
     std::string m_id;

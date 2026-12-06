@@ -1,8 +1,16 @@
 add_library(fission_ui
     src/MainWindow.cpp
     src/BoxDialog.cpp
+    src/SketchEditor.cpp
+    src/ExtrudePanel.cpp
+    src/MarkingMenu.cpp
+    src/Theme.cpp
     include/fission/ui/MainWindow.h
     include/fission/ui/BoxDialog.h
+    include/fission/ui/SketchEditor.h
+    include/fission/ui/ExtrudePanel.h
+    include/fission/ui/MarkingMenu.h
+    include/fission/ui/Theme.h
 )
 add_library(Fission::ui ALIAS fission_ui)
 target_include_directories(fission_ui PUBLIC include)

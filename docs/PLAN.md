@@ -92,10 +92,13 @@ Status: both directions written (`tools/fusion-bridge/Fission540Bridge`) — exp
 
 ## Status
 - Phase 0 skeleton in place: kernel (box + booleans + properties), core (Document/Feature/Timeline with rollback marker, suppression, error state), BoxFeature, Qt main window with browser/timeline docks, OCCT viewport (native X11 window, Fusion-style middle-mouse navigation, ViewCube), Catch2 tests, Linux CI.
-- Uses Ubuntu 24.04's OCCT 7.6 for now; move to OCCT 7.8+ built from source when needed.
+- Phase 1 (sketcher), first usable slice: `src/sketch` with points, lines, circles, arcs, construction geometry; coincident, point-on-curve, horizontal, vertical, parallel, perpendicular, tangent, equal, midpoint, concentric, collinear, symmetric, fix; distance, horizontal/vertical distance, radius, diameter, angle dimensions, driving or driven. The solver is our own (Levenberg-Marquardt with minimum-norm steps, exact derivatives by forward-mode dual numbers) instead of PlaneGCS for now; rank analysis gives degrees of freedom, fully-constrained colouring, and rejects redundant and conflicting constraints. UI: line/rectangle/circle/3-point arc/point tools with snapping and automatic coincident/on-curve/horizontal/vertical constraints, typed values while drawing (become dimensions), dimension tool, dragging, undo/redo, adaptive grid. Trim, extend (`src/sketch/Edit.h`) and project (model edges/faces and other sketches' curves, as fixed geometry; lines, and circles/arcs parallel to the sketch; a snapshot, not yet associative). Not yet: splines, slots, polygons, ellipses, text, offset/fillet/chamfer/mirror/pattern in sketches, projecting curves that become ellipses or splines.
+- Phase 2, first slice: Sketch and Extrude features (profiles = minimal regions of the sketch curves, remembered by an interior point; one side / symmetric / two sides; join / cut / intersect / new body), sketches on origin planes or on planar faces (plane captured when the sketch is made; not yet associative to the face), editing sketches and extrudes from the timeline with rollback, live extrude preview, native `.f540` save/open (`docs/formats/f540.md`).
+- Uses the distro OCCT: 7.6 on Ubuntu 24.04 (CI), 7.9 on Arch.
 
 ## Critical early files
 - `CMakeLists.txt`, `CMakePresets.json`, `scripts/setup-ubuntu.sh`, `scripts/setup-arch.sh` (deps)
+- `tests/gui/sketch_smoke.cpp`: drives the real UI through sketch → extrude → face sketch → cut → save/reopen; run by hand on a display (`build/<preset>/tests/fission_gui_smoke [screenshot-dir]`)
 - `src/kernel/Shape.h`, `src/kernel/occt/OcctShape.cpp`
 - `src/core/Document.h`, `src/core/Timeline.h`, `src/core/Feature.h`, `src/core/NamingService.h`, `src/core/Parameters.h`
 - `src/sketch/Sketch.h`, `src/sketch/SolverAdapter.cpp` (wraps PlaneGCS)

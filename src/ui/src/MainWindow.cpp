@@ -1,29 +1,172 @@
 #include "fission/ui/MainWindow.h"
 
 #include "fission/features/BoxFeature.h"
+#include "fission/features/ExtrudeFeature.h"
 #include "fission/features/ImportedBodyFeature.h"
+#include "fission/features/SketchFeature.h"
+#include "fission/io/DesignFile.h"
 #include "fission/io/F3dImport.h"
+#include "fission/kernel/Compound.h"
 #include "fission/kernel/Properties.h"
 #include "fission/ui/BoxDialog.h"
+#include "fission/ui/ExtrudePanel.h"
+#include "fission/ui/MarkingMenu.h"
+#include "fission/ui/SketchEditor.h"
+#include "fission/ui/Theme.h"
 #include "fission/viewer/OcctViewport.h"
 
 #include <QAction>
+#include <QCloseEvent>
+#include <QActionGroup>
 #include <QComboBox>
+#include <QCursor>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
+#include <QLabel>
+#include <QPainter>
+#include <QHBoxLayout>
 #include <QListWidget>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
-#include <QStringList>
 #include <QStatusBar>
+#include <QStringList>
 #include <QToolBar>
+#include <QToolButton>
 #include <QTreeWidget>
+#include <QVBoxLayout>
 
+#include <algorithm>
 #include <exception>
 #include <memory>
 
 namespace fission::ui {
+
+using features::ExtrudeFeature;
+using features::SketchFeature;
+using sketch::ConstraintType;
+
+namespace {
+
+constexpr int kFeatureIdRole = Qt::UserRole + 1;
+constexpr int kTimelineIndexRole = Qt::UserRole + 2; // feature index; absent on the marker
+
+// One ribbon page, laid out like Fusion's: a strip of tab names over groups of icon
+// buttons, each group titled underneath ("CREATE v") with a dropdown of all its commands.
+class Ribbon {
+public:
+    Ribbon(QToolBar* bar, const QStringList& tabs, int activeTab) {
+        bar->setProperty("ribbon", true);
+        bar->setMovable(false);
+        bar->setFloatable(false);
+        auto* page = new QWidget(bar);
+        auto* column = new QVBoxLayout(page);
+        column->setContentsMargins(0, 0, 0, 0);
+        column->setSpacing(0);
+
+        auto* tabStrip = new QWidget(page);
+        tabStrip->setObjectName("ribbonTabs");
+        tabStrip->setAttribute(Qt::WA_StyledBackground);
+        auto* tabRow = new QHBoxLayout(tabStrip);
+        tabRow->setContentsMargins(110, 0, 0, 0);
+        tabRow->setSpacing(0);
+        for (int i = 0; i < tabs.size(); ++i) {
+            auto* label = new QLabel(tabs[i], tabStrip);
+            label->setProperty("ribbonTab", i == activeTab ? "active" : "true");
+            tabRow->addWidget(label);
+        }
+        tabRow->addStretch(1);
+        column->addWidget(tabStrip);
+
+        auto* groups = new QWidget(page);
+        m_row = new QHBoxLayout(groups);
+        m_row->setContentsMargins(8, 3, 8, 1);
+        m_row->setSpacing(0);
+        column->addWidget(groups);
+
+        auto* workspace = new QToolButton(groups);
+        workspace->setObjectName("workspace");
+        workspace->setText(QObject::tr("DESIGN"));
+        workspace->setPopupMode(QToolButton::InstantPopup);
+        auto* wsMenu = new QMenu(workspace);
+        QAction* design = wsMenu->addAction(QObject::tr("Design"));
+        design->setCheckable(true);
+        design->setChecked(true);
+        workspace->setMenu(wsMenu);
+        workspace->setFixedWidth(94);
+        m_row->addWidget(workspace, 0, Qt::AlignVCenter);
+        m_row->addSpacing(8);
+        bar->addWidget(page);
+    }
+
+    // `buttons` get icon buttons; `menu` fills the dropdown (nullptr: separator; a QMenu's
+    // menuAction() shows as a submenu). Returns the title button.
+    QToolButton* group(const QString& title, const std::vector<QAction*>& buttons, const std::vector<QAction*>& menu,
+                       const char* titleStyle = "true") {
+        if (m_groups++ > 0) {
+            auto* line = new QFrame();
+            line->setFrameShape(QFrame::VLine);
+            line->setProperty("ribbonDivider", true);
+            m_row->addSpacing(4);
+            m_row->addWidget(line);
+            m_row->addSpacing(4);
+        }
+        auto* box = new QWidget();
+        auto* column = new QVBoxLayout(box);
+        column->setContentsMargins(2, 0, 2, 0);
+        column->setSpacing(0);
+        auto* icons = new QHBoxLayout();
+        icons->setSpacing(1);
+        for (QAction* a : buttons) {
+            auto* b = new QToolButton(box);
+            b->setDefaultAction(a);
+            b->setProperty("ribbonTool", true);
+            b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            b->setIconSize(QSize(26, 26));
+            b->setAutoRaise(true);
+            icons->addWidget(b);
+        }
+        icons->addStretch(0);
+        column->addLayout(icons);
+
+        auto* titleButton = new QToolButton(box);
+        titleButton->setText(title + QString::fromUtf8(" \u25BE"));
+        titleButton->setProperty("ribbonGroup", titleStyle);
+        auto* dropdown = new QMenu(titleButton);
+        for (QAction* a : menu) {
+            if (a == nullptr) {
+                dropdown->addSeparator();
+            } else {
+                dropdown->addAction(a);
+            }
+        }
+        titleButton->setMenu(dropdown);
+        titleButton->setPopupMode(QToolButton::InstantPopup);
+        column->addWidget(titleButton, 0, Qt::AlignHCenter);
+        m_row->addWidget(box);
+        return titleButton;
+    }
+
+    void finish() { m_row->addStretch(1); }
+
+private:
+    QHBoxLayout* m_row = nullptr;
+    int m_groups = 0;
+};
+
+const QColor kSketchCurve(40, 70, 140);
+const QColor kConstructionCurve(205, 120, 40);
+const QColor kProfileIdle(255, 215, 150);
+const QColor kProfileSelected(255, 140, 30);
+
+// Whether a stored profile reference picks profile `index` of the sketch.
+bool refersTo(const SketchFeature& sketch, const ExtrudeFeature::ProfileRef& ref, int index) {
+    return kernel::findProfile(sketch.plane(), sketch.profiles(), ref.u, ref.v) == index;
+}
+
+} // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle(tr("Fission540"));
@@ -31,17 +174,162 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     m_viewport = new viewer::OcctViewport(this);
     setCentralWidget(m_viewport);
+    connect(m_viewport, &viewer::OcctViewport::clicked, this, &MainWindow::onViewportClicked);
+    connect(m_viewport, &viewer::OcctViewport::rightClicked, this, [this](QPoint pos) {
+        m_menuPos = m_viewport->mapToGlobal(pos);
+        if (m_sketchEditor == nullptr) { // the sketch editor asks for its own menu
+            showMarkingMenu(m_menuPos);
+        }
+    });
 
     createActions();
+    createSketchToolbar();
     createBrowser();
     createTimeline();
     refreshPanels();
-    statusBar()->showMessage(tr("Ready"));
+    updateTitle();
+    statusBar()->showMessage(tr("Ready. Create Sketch to start a design."));
+}
+
+void MainWindow::updateTitle() {
+    const QString name = m_path.isEmpty() ? tr("Untitled") : QFileInfo(m_path).completeBaseName();
+    setWindowTitle(name + "[*] - " + tr("Fission540"));
+    setWindowModified(m_dirty);
+}
+
+bool MainWindow::maybeSave() {
+    if (m_sketchEditor != nullptr) {
+        finishSketch();
+    }
+    if (m_extrudePanel != nullptr) {
+        finishExtrude(false);
+    }
+    if (m_pickingPlane) {
+        endPlanePick();
+    }
+    if (!m_dirty) {
+        return true;
+    }
+    const auto answer = QMessageBox::question(
+        this, tr("Unsaved changes"), tr("Save changes to %1?").arg(m_path.isEmpty() ? tr("this design") : QFileInfo(m_path).fileName()),
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    if (answer == QMessageBox::Save) {
+        return save();
+    }
+    return answer == QMessageBox::Discard;
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (maybeSave()) {
+        event->accept();
+    } else {
+        event->ignore();
+    }
+}
+
+void MainWindow::newDesign() {
+    if (!maybeSave()) {
+        return;
+    }
+    m_document = core::Document();
+    m_extrudeParams = {};
+    m_path.clear();
+    m_loading = true;
+    recompute();
+    m_loading = false;
+    m_dirty = false;
+    updateTitle();
+    m_viewport->homeView();
+    statusBar()->showMessage(tr("New design"));
+}
+
+void MainWindow::openDesign() {
+    if (!maybeSave()) {
+        return;
+    }
+    const QString path = QFileDialog::getOpenFileName(this, tr("Open design"), QFileInfo(m_path).absolutePath(),
+                                                      tr("Fission540 design (*.f540)"));
+    if (!path.isEmpty()) {
+        openFile(path);
+    }
+}
+
+bool MainWindow::openFile(const QString& path) {
+    core::Document loaded;
+    try {
+        io::loadDesign(path.toStdString(), loaded);
+    } catch (const std::exception& e) {
+        QMessageBox::critical(this, tr("Open failed"), tr("%1\n\n%2").arg(path, QString::fromUtf8(e.what())));
+        return false;
+    }
+    m_document = std::move(loaded);
+    m_extrudeParams = {};
+    m_path = path;
+    m_loading = true;
+    recompute();
+    m_loading = false;
+    m_dirty = false;
+    updateTitle();
+    m_viewport->homeView();
+    return true;
+}
+
+bool MainWindow::save() {
+    if (m_sketchEditor != nullptr) {
+        finishSketch();
+    }
+    return m_path.isEmpty() ? saveAs() : saveTo(m_path);
+}
+
+bool MainWindow::saveAs() {
+    QString path = QFileDialog::getSaveFileName(this, tr("Save design"),
+                                                m_path.isEmpty() ? tr("Untitled.f540") : m_path,
+                                                tr("Fission540 design (*.f540)"));
+    if (path.isEmpty()) {
+        return false;
+    }
+    if (!path.endsWith(".f540", Qt::CaseInsensitive)) {
+        path += ".f540";
+    }
+    return saveTo(path);
+}
+
+bool MainWindow::saveTo(const QString& path) {
+    try {
+        io::saveDesign(m_document, path.toStdString());
+    } catch (const std::exception& e) {
+        QMessageBox::critical(this, tr("Save failed"), QString::fromUtf8(e.what()));
+        return false;
+    }
+    m_path = path;
+    m_dirty = false;
+    updateTitle();
+    refreshPanels();
+    statusBar()->showMessage(tr("Saved %1").arg(path), 5000);
+    return true;
+}
+
+MainWindow::~MainWindow() {
+    delete m_sketchEditor;
+    m_sketchEditor = nullptr;
 }
 
 void MainWindow::createActions() {
     auto* fileMenu = menuBar()->addMenu(tr("&File"));
-    QAction* importAction = fileMenu->addAction(tr("&Import..."));
+    QAction* newAction = fileMenu->addAction(tr("&New"));
+    newAction->setShortcut(QKeySequence::New);
+    connect(newAction, &QAction::triggered, this, &MainWindow::newDesign);
+    QAction* openAction = fileMenu->addAction(tr("&Open..."));
+    openAction->setShortcut(QKeySequence::Open);
+    connect(openAction, &QAction::triggered, this, &MainWindow::openDesign);
+    QAction* saveAction = fileMenu->addAction(tr("&Save"));
+    saveAction->setShortcut(QKeySequence::Save);
+    connect(saveAction, &QAction::triggered, this, &MainWindow::save);
+    QAction* saveAsAction = fileMenu->addAction(tr("Save &As..."));
+    saveAsAction->setShortcut(QKeySequence::SaveAs);
+    connect(saveAsAction, &QAction::triggered, this, &MainWindow::saveAs);
+    fileMenu->addSeparator();
+    QAction* importAction = fileMenu->addAction(icon("import"), tr("&Import..."));
     importAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_I));
     connect(importAction, &QAction::triggered, this, &MainWindow::importFile);
     fileMenu->addSeparator();
@@ -50,62 +338,337 @@ void MainWindow::createActions() {
     connect(quit, &QAction::triggered, this, &QWidget::close);
 
     auto* toolbar = addToolBar(tr("Design"));
-    toolbar->setMovable(false);
-
-    auto* workspace = new QComboBox(toolbar);
-    workspace->addItem(tr("DESIGN"));
-    toolbar->addWidget(workspace);
-    toolbar->addSeparator();
+    m_designToolbar = toolbar;
+    toolbar->setObjectName("design");
 
     auto* createMenu = menuBar()->addMenu(tr("&Create"));
+
+    // Sketch: pick a plane.
+    auto* sketchMenu = createMenu->addMenu(tr("Create &Sketch"));
+    struct PlaneChoice {
+        QString label;
+        kernel::Plane plane;
+        std::string name;
+    };
+    const PlaneChoice planes[] = {
+        {tr("XY plane (top)"), kernel::Plane::xy(), "XY"},
+        {tr("XZ plane (front)"), kernel::Plane::xz(), "XZ"},
+        {tr("YZ plane (right)"), kernel::Plane::yz(), "YZ"},
+    };
+    for (const PlaneChoice& choice : planes) {
+        QAction* a = sketchMenu->addAction(choice.label);
+        const kernel::Plane plane = choice.plane;
+        const std::string name = choice.name;
+        connect(a, &QAction::triggered, this, [this, plane, name] { createSketch(plane, name); });
+    }
+    sketchMenu->addSeparator();
+    QAction* onFace = sketchMenu->addAction(tr("On a plane or face..."));
+    connect(onFace, &QAction::triggered, this, &MainWindow::pickSketchPlane);
+    QAction* sketchButton = new QAction(icon("sketch"), tr("Create Sketch"), this);
+    addAction(sketchButton);
+    sketchButton->setToolTip(tr("Click an origin plane or a flat face to sketch on"));
+    connect(sketchButton, &QAction::triggered, this, &MainWindow::pickSketchPlane);
+    m_modelActions.push_back(sketchMenu->menuAction());
+    m_modelActions.push_back(sketchButton);
+
+    QAction* extrude = createMenu->addAction(tr("&Extrude"));
+    extrude->setShortcut(QKeySequence(Qt::Key_E));
+    extrude->setToolTip(tr("Extrude sketch profiles (E)"));
+    connect(extrude, &QAction::triggered, this, [this] { startExtrude(); });
+    extrude->setIcon(icon("extrude"));
+    m_modelActions.push_back(extrude);
+
+    createMenu->addSeparator();
     QAction* box = createMenu->addAction(tr("Box"));
     connect(box, &QAction::triggered, this, &MainWindow::addBox);
-    toolbar->addAction(box);
+    box->setIcon(icon("box"));
+    box->setToolTip(tr("Box primitive"));
+    m_modelActions.push_back(box);
+    m_sketchPlaneAction = sketchButton;
+    m_extrudeAction = extrude;
+    m_boxAction = box;
+    for (QAction* a : {sketchButton, extrude, box}) {
+        connect(a, &QAction::triggered, this, [this, a] { m_lastModelCommand = a; });
+    }
 
     auto* viewMenu = menuBar()->addMenu(tr("&View"));
-    QAction* fit = viewMenu->addAction(tr("Fit"));
+    QAction* fit = viewMenu->addAction(icon("fit"), tr("Fit"));
     fit->setShortcut(QKeySequence(Qt::Key_F6));
     connect(fit, &QAction::triggered, m_viewport, &viewer::OcctViewport::fitAll);
+    QAction* home = viewMenu->addAction(icon("home"), tr("Home"));
+    home->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F6));
+    connect(home, &QAction::triggered, m_viewport, &viewer::OcctViewport::homeView);
+    m_fitAction = fit;
+    m_homeAction = home;
+
+    // The SOLID ribbon.
+    Ribbon ribbon(toolbar, {tr("SOLID")}, 0);
+    ribbon.group(tr("CREATE"), {sketchButton, extrude, box},
+                 {sketchMenu->menuAction(), nullptr, extrude, nullptr, box});
+    ribbon.group(tr("INSERT"), {importAction}, {importAction});
+    ribbon.group(tr("INSPECT"), {fit, home}, {fit, home});
+    ribbon.finish();
+    m_modelActions.push_back(importAction);
+
+    // Esc belongs to whichever command is running.
+    auto* escape = new QAction(this);
+    escape->setShortcut(QKeySequence(Qt::Key_Escape));
+    connect(escape, &QAction::triggered, this, [this] {
+        if (m_sketchEditor != nullptr) {
+            m_sketchEditor->cancel();
+        } else if (m_extrudePanel != nullptr) {
+            finishExtrude(false);
+        } else if (m_pickingPlane) {
+            endPlanePick();
+            statusBar()->clearMessage();
+        } else if (!m_extrudeParams.profiles.empty()) {
+            m_extrudeParams = {}; // drop a profile preselection
+            refreshSketchDisplay();
+        }
+    });
+    addAction(escape);
+}
+
+void MainWindow::createSketchToolbar() {
+    // Fusion's SKETCH tab: it replaces the design toolbar while a sketch is open.
+    m_sketchToolbar = addToolBar(tr("Sketch"));
+    m_sketchToolbar->setObjectName("sketch");
+
+    // Every action also lives on the window, so its shortcut works whether or not it has a
+    // button; all are disabled outside sketch mode.
+    auto make = [this](const QString& text, const QKeySequence& key, auto&& fn) {
+        auto* a = new QAction(text, this);
+        if (!key.isEmpty()) {
+            a->setShortcut(key);
+            a->setToolTip(text + " (" + key.toString(QKeySequence::NativeText) + ")");
+        }
+        connect(a, &QAction::triggered, this, std::forward<decltype(fn)>(fn));
+        addAction(a);
+        m_sketchActions.push_back(a);
+        return a;
+    };
+    auto* tools = new QActionGroup(this);
+    tools->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
+    auto tool = [&](const QString& text, const QKeySequence& key, SketchEditor::Tool t, const char* iconName) {
+        QAction* a = make(text, key, [this, t] {
+            if (m_sketchEditor != nullptr) {
+                m_sketchEditor->setTool(t);
+            }
+        });
+        a->setIcon(icon(iconName));
+        a->setCheckable(true);
+        a->setData(static_cast<int>(t));
+        connect(a, &QAction::triggered, this, [this, a] { m_lastSketchCommand = a; });
+        tools->addAction(a);
+        return a;
+    };
+    QAction* line = tool(tr("Line"), QKeySequence(Qt::Key_L), SketchEditor::Tool::Line, "line");
+    QAction* rectangle = tool(tr("Rectangle"), QKeySequence(Qt::Key_R), SketchEditor::Tool::Rectangle, "rectangle");
+    QAction* circle = tool(tr("Circle"), QKeySequence(Qt::Key_C), SketchEditor::Tool::Circle, "circle");
+    QAction* arc = tool(tr("Arc"), QKeySequence(Qt::Key_A), SketchEditor::Tool::Arc, "arc");
+    QAction* point = tool(tr("Point"), QKeySequence(), SketchEditor::Tool::Point, "point");
+    QAction* project = tool(tr("Project"), QKeySequence(Qt::Key_P), SketchEditor::Tool::Project, "project");
+    QAction* dimension = tool(tr("Sketch Dimension"), QKeySequence(Qt::Key_D), SketchEditor::Tool::Dimension, "dimension");
+    QAction* trim = tool(tr("Trim"), QKeySequence(Qt::Key_T), SketchEditor::Tool::Trim, "trim");
+    QAction* extend = tool(tr("Extend"), QKeySequence(), SketchEditor::Tool::Extend, "extend");
+
+    auto onEditor = [this](auto fn) {
+        return [this, fn] {
+            if (m_sketchEditor != nullptr) {
+                fn(*m_sketchEditor);
+            }
+        };
+    };
+    QAction* construction =
+        make(tr("Construction"), QKeySequence(Qt::Key_X), onEditor([](SketchEditor& e) { e.toggleConstruction(); }));
+    construction->setIcon(icon("construction"));
+    QAction* remove =
+        make(tr("Delete"), QKeySequence(QKeySequence::Delete), onEditor([](SketchEditor& e) { e.deleteSelection(); }));
+    remove->setIcon(icon("delete"));
+    QAction* undo = make(tr("Undo"), QKeySequence(QKeySequence::Undo), onEditor([](SketchEditor& e) { e.undo(); }));
+    QAction* redo = make(tr("Redo"), QKeySequence(Qt::CTRL | Qt::Key_Y), onEditor([](SketchEditor& e) { e.redo(); }));
+    undo->setIcon(icon("undo"));
+    redo->setIcon(icon("redo"));
+    auto* editMenu = new QMenu(tr("&Edit"), this);
+    menuBar()->insertMenu(menuBar()->actions().value(1), editMenu);
+    editMenu->addAction(undo);
+    editMenu->addAction(redo);
+    editMenu->addSeparator();
+    editMenu->addAction(remove);
+
+    std::vector<QAction*> constraintActions;
+    const char* const constraintIcons[] = {"coincident", "collinear", "concentric", "midpoint", "fix", "parallel",
+                                           "perpendicular", "horizontal", "vertical", "tangent", "equal", "symmetric"};
+    const std::pair<QString, ConstraintType> constraints[] = {
+        {tr("Coincident"), ConstraintType::Coincident},   {tr("Collinear"), ConstraintType::Collinear},
+        {tr("Concentric"), ConstraintType::Concentric},   {tr("Midpoint"), ConstraintType::Midpoint},
+        {tr("Fix/Unfix"), ConstraintType::Fix},           {tr("Parallel"), ConstraintType::Parallel},
+        {tr("Perpendicular"), ConstraintType::Perpendicular}, {tr("Horizontal"), ConstraintType::Horizontal},
+        {tr("Vertical"), ConstraintType::Vertical},       {tr("Tangent"), ConstraintType::Tangent},
+        {tr("Equal"), ConstraintType::Equal},             {tr("Symmetry"), ConstraintType::Symmetric},
+    };
+    for (const auto& [text, type] : constraints) {
+        const ConstraintType t = type;
+        QAction* a = make(text, {}, onEditor([t](SketchEditor& e) { e.applyConstraint(t); }));
+        a->setIcon(icon(constraintIcons[constraintActions.size()]));
+        constraintActions.push_back(a);
+    }
+
+    // Fusion's SKETCH tab: CREATE, MODIFY, CONSTRAINTS, and FINISH SKETCH at the end.
+    QAction* finish = make(tr("FINISH SKETCH"), QKeySequence(Qt::CTRL | Qt::Key_Return), [this] { finishSketch(); });
+    finish->setIcon(icon("finish"));
+    finish->setToolTip(tr("Finish Sketch (Ctrl+Enter)"));
+    auto* projectMenu = new QMenu(tr("Project / Include"), this);
+    projectMenu->setIcon(icon("project"));
+    projectMenu->addAction(project);
+
+    Ribbon ribbon(m_sketchToolbar, {tr("SOLID"), tr("SKETCH")}, 1);
+    ribbon.group(tr("CREATE"), {line, rectangle, circle, arc, point, project, dimension},
+                 {line, rectangle, circle, arc, point, nullptr, projectMenu->menuAction(), nullptr, dimension});
+    ribbon.group(tr("MODIFY"), {trim, extend, construction}, {trim, extend, nullptr, construction, remove});
+    ribbon.group(tr("CONSTRAINTS"), constraintActions, constraintActions);
+    ribbon.group(tr("FINISH SKETCH"), {finish}, {finish}, "finish");
+    ribbon.finish();
+
+    m_sketchToolbar->hide();
+    for (QAction* a : m_sketchActions) {
+        a->setEnabled(false);
+    }
+    // Keep the tool buttons in step with the editor (Esc returns to Select).
+    m_sketchToolbar->setProperty("toolGroup", QVariant::fromValue(static_cast<QObject*>(tools)));
 }
 
 void MainWindow::createBrowser() {
     m_browser = new QTreeWidget(this);
     m_browser->setHeaderHidden(true);
+    m_browser->setIconSize(QSize(16, 16));
+    m_browser->setIndentation(14);
+    connect(m_browser, &QTreeWidget::itemDoubleClicked, this, &MainWindow::onBrowserActivated);
+    connect(m_browser, &QTreeWidget::itemChanged, this, &MainWindow::onBrowserChanged);
 
-    auto* dock = new QDockWidget(tr("Browser"), this);
+    auto* dock = new QDockWidget(tr("BROWSER"), this);
     dock->setObjectName("browser");
     dock->setWidget(m_browser);
     addDockWidget(Qt::LeftDockWidgetArea, dock);
+    resizeDocks({dock}, {210}, Qt::Horizontal);
 }
 
 void MainWindow::createTimeline() {
-    m_timeline = new QListWidget(this);
+    // Fusion's bottom bar: playback controls that move the rollback marker, the features as
+    // icons in order, and the view commands at the right.
+    auto* bar = new QWidget(this);
+    bar->setObjectName("timelineBar");
+    bar->setAttribute(Qt::WA_StyledBackground);
+    auto* row = new QHBoxLayout(bar);
+    row->setContentsMargins(6, 2, 6, 2);
+    row->setSpacing(2);
+    auto control = [this, bar, row](const QString& glyph, const QString& tip, auto&& fn) {
+        auto* b = new QToolButton(bar);
+        b->setText(glyph);
+        b->setToolTip(tip);
+        b->setProperty("timelineControl", true);
+        b->setAutoRaise(true);
+        connect(b, &QToolButton::clicked, this, std::forward<decltype(fn)>(fn));
+        row->addWidget(b);
+    };
+    auto moveMarker = [this](auto target) {
+        return [this, target] {
+            if (busy()) {
+                return;
+            }
+            auto& timeline = m_document.timeline();
+            const std::size_t marker = target(timeline.marker(), timeline.size());
+            if (marker != timeline.marker()) {
+                timeline.setMarker(marker);
+                recompute();
+            }
+        };
+    };
+    control(QString::fromUtf8("\u23EE"), tr("Roll back to the start"),
+            moveMarker([](std::size_t, std::size_t) { return std::size_t{0}; }));
+    control(QString::fromUtf8("\u25C0"), tr("Step back"),
+            moveMarker([](std::size_t m, std::size_t) { return m > 0 ? m - 1 : 0; }));
+    control(QString::fromUtf8("\u25B6"), tr("Step forward"),
+            moveMarker([](std::size_t m, std::size_t n) { return std::min(m + 1, n); }));
+    control(QString::fromUtf8("\u23ED"), tr("Roll to the end"),
+            moveMarker([](std::size_t, std::size_t n) { return n; }));
+    row->addSpacing(6);
+
+    m_timeline = new QListWidget(bar);
+    m_timeline->setObjectName("timeline");
     m_timeline->setFlow(QListView::LeftToRight);
     m_timeline->setWrapping(false);
-    m_timeline->setFixedHeight(56);
-    m_timeline->setToolTip(tr("Double-click a feature to roll the timeline to it"));
+    m_timeline->setViewMode(QListView::IconMode);
+    m_timeline->setMovement(QListView::Static);
+    m_timeline->setIconSize(QSize(22, 22));
+    m_timeline->setGridSize(QSize(30, 30));
+    m_timeline->setFixedHeight(34);
+    m_timeline->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_timeline->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_timeline->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_timeline, &QListWidget::itemDoubleClicked, this, &MainWindow::onTimelineActivated);
+    connect(m_timeline, &QWidget::customContextMenuRequested, this, &MainWindow::onTimelineMenu);
+    row->addWidget(m_timeline, 1);
+
+    for (QAction* a : {m_fitAction, m_homeAction}) {
+        auto* b = new QToolButton(bar);
+        b->setDefaultAction(a);
+        b->setIconSize(QSize(18, 18));
+        b->setAutoRaise(true);
+        b->setProperty("timelineControl", true);
+        row->addWidget(b);
+    }
 
     auto* dock = new QDockWidget(tr("Timeline"), this);
     dock->setObjectName("timeline");
-    dock->setWidget(m_timeline);
+    dock->setTitleBarWidget(new QWidget(dock)); // no title, as in Fusion
+    dock->setWidget(bar);
     dock->setFeatures(QDockWidget::NoDockWidgetFeatures);
     addDockWidget(Qt::BottomDockWidgetArea, dock);
 }
 
+bool MainWindow::busy() const {
+    if (m_sketchEditor != nullptr || m_extrudePanel != nullptr || m_pickingPlane) {
+        statusBar()->showMessage(tr("Finish the current command first"), 4000);
+        return true;
+    }
+    return false;
+}
+
+std::string MainWindow::uniqueName(const std::string& type) const {
+    const auto& timeline = m_document.timeline();
+    for (int n = 1;; ++n) {
+        const std::string name = type + std::to_string(n);
+        bool taken = false;
+        for (std::size_t i = 0; i < timeline.size() && !taken; ++i) {
+            taken = timeline.at(i).name() == name;
+        }
+        if (!taken) {
+            return name;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+
 void MainWindow::addBox() {
+    if (busy()) {
+        return;
+    }
     BoxDialog dialog(this);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
-    const std::string id = m_document.nextFeatureId();
-    const std::string name = "Box" + std::to_string(m_document.timeline().size() + 1);
     m_document.timeline().insert(
-        std::make_unique<features::BoxFeature>(id, name, dialog.params()));
+        std::make_unique<features::BoxFeature>(m_document.nextFeatureId(), uniqueName("Box"), dialog.params()));
     recompute();
 }
 
 void MainWindow::importFile() {
+    if (busy()) {
+        return;
+    }
     const QString path = QFileDialog::getOpenFileName(this, tr("Import"), QString(),
                                                       tr("Fusion 360 design (*.f3d)"));
     if (path.isEmpty()) {
@@ -137,50 +700,660 @@ void MainWindow::importFile() {
     } else {
         statusBar()->showMessage(summary);
     }
+    m_viewport->fitAll();
 }
 
-void MainWindow::onTimelineActivated(QListWidgetItem* item) {
-    const int row = m_timeline->row(item);
-    const auto index = static_cast<std::size_t>(row);
+void MainWindow::createSketch(const kernel::Plane& plane, const std::string& planeName) {
+    if (busy()) {
+        return;
+    }
+    const std::string id = m_document.nextFeatureId();
+    m_document.timeline().insert(std::make_unique<SketchFeature>(id, uniqueName("Sketch"), plane, planeName));
+    editSketch(id);
+}
+
+void MainWindow::pickSketchPlane() {
+    if (busy()) {
+        return;
+    }
+    m_pickingPlane = true;
+    const double size = std::max(30.0, kernel::boundingSize(m_document.body()) * 0.6);
+    std::vector<viewer::DisplayItem> planes;
+    const kernel::Plane origin[] = {kernel::Plane::xy(), kernel::Plane::xz(), kernel::Plane::yz()};
+    for (int i = 0; i < 3; ++i) {
+        viewer::DisplayItem item;
+        item.shape = kernel::makePlaneSquare(origin[i], size);
+        item.style.shaded = true;
+        item.style.transparency = 0.6;
+        item.style.color = QColor(245, 170, 50); // Fusion's translucent orange
+        item.style.onTop = false;
+        item.style.pickable = true;
+        item.style.tag = i;
+        planes.push_back(item);
+    }
+    m_viewport->setLayer("planes", planes);
+    m_viewport->setBody(m_document.body(), true);
+    statusBar()->showMessage(tr("Create Sketch: click an origin plane or a flat face (Esc to cancel)"));
+}
+
+QAction* MainWindow::sketchAction(const QString& text) const {
+    for (QAction* a : m_sketchActions) {
+        if (a->text() == text) {
+            return a;
+        }
+    }
+    return nullptr;
+}
+
+// Laid out after Fusion's: Repeat at the top of the ring, the everyday commands around it,
+// and the rest in the list underneath. Inside a command it offers OK / Cancel.
+void MainWindow::showMarkingMenu(QPoint globalPos) {
+    using Item = MarkingMenu::Item;
+    auto* menu = new MarkingMenu(this);
+    auto item = [](const QString& text, std::function<void()> run, bool bold = false) {
+        Item i;
+        i.text = text;
+        i.run = std::move(run);
+        i.bold = bold;
+        return i;
+    };
+    auto repeat = [](QAction* last) {
+        Item i = MarkingMenu::fromAction(last);
+        i.text = tr("Repeat %1").arg(i.text);
+        return i;
+    };
+
+    if (m_sketchEditor != nullptr) {
+        auto slot = [&](MarkingMenu::Slot s, const char* text) {
+            if (QAction* a = sketchAction(tr(text))) {
+                menu->setSlot(s, MarkingMenu::fromAction(a));
+            }
+        };
+        if (m_lastSketchCommand != nullptr) {
+            menu->setSlot(MarkingMenu::North, repeat(m_lastSketchCommand));
+        }
+        slot(MarkingMenu::NorthEast, "Line");
+        slot(MarkingMenu::East, "Rectangle");
+        slot(MarkingMenu::SouthEast, "Circle");
+        slot(MarkingMenu::South, "Sketch Dimension");
+        slot(MarkingMenu::SouthWest, "Trim");
+        slot(MarkingMenu::West, "Undo");
+        slot(MarkingMenu::NorthWest, "Redo");
+
+        menu->addItem(item(tr("Finish Sketch"), [this] { finishSketch(); }, true));
+        menu->addSeparator();
+        if (m_sketchEditor->hasSelection()) {
+            for (const char* text : {"Delete", "Construction"}) {
+                if (QAction* a = sketchAction(tr(text))) {
+                    menu->addItem(MarkingMenu::fromAction(a, text == std::string("Construction")
+                                                                 ? tr("Normal / Construction")
+                                                                 : QString()));
+                }
+            }
+            menu->addSeparator();
+            for (const char* text : {"Coincident", "Horizontal", "Vertical", "Parallel", "Perpendicular",
+                                     "Tangent", "Equal", "Fix/Unfix"}) {
+                if (QAction* a = sketchAction(tr(text))) {
+                    menu->addItem(MarkingMenu::fromAction(a));
+                }
+            }
+        } else {
+            for (const char* text : {"Arc", "Point", "Project", "Extend"}) {
+                if (QAction* a = sketchAction(tr(text))) {
+                    menu->addItem(MarkingMenu::fromAction(a));
+                }
+            }
+        }
+        menu->addSeparator();
+        menu->addItem(MarkingMenu::fromAction(m_fitAction));
+        menu->addItem(MarkingMenu::fromAction(m_homeAction, tr("Home View")));
+    } else if (m_extrudePanel != nullptr) {
+        menu->addItem(item(tr("OK"), [this] { finishExtrude(true); }, true));
+        menu->addItem(item(tr("Cancel"), [this] { finishExtrude(false); }));
+    } else if (m_pickingPlane) {
+        menu->addItem(item(tr("Cancel"), [this] {
+            endPlanePick();
+            statusBar()->clearMessage();
+        }));
+    } else {
+        if (m_lastModelCommand != nullptr) {
+            menu->setSlot(MarkingMenu::North, repeat(m_lastModelCommand));
+        }
+        menu->setSlot(MarkingMenu::NorthEast, MarkingMenu::fromAction(m_extrudeAction, tr("Extrude")));
+        menu->setSlot(MarkingMenu::East, MarkingMenu::fromAction(m_sketchPlaneAction));
+        menu->setSlot(MarkingMenu::SouthEast, MarkingMenu::fromAction(m_boxAction));
+        menu->setSlot(MarkingMenu::SouthWest, MarkingMenu::fromAction(m_fitAction));
+        menu->setSlot(MarkingMenu::West, MarkingMenu::fromAction(m_homeAction, tr("Home View")));
+
+        menu->addItem(MarkingMenu::fromAction(m_sketchPlaneAction));
+        menu->addItem(MarkingMenu::fromAction(m_extrudeAction, tr("Extrude")));
+        menu->addItem(MarkingMenu::fromAction(m_boxAction));
+        menu->addSeparator();
+        menu->addItem(MarkingMenu::fromAction(m_fitAction));
+        menu->addItem(MarkingMenu::fromAction(m_homeAction, tr("Home View")));
+    }
+    menu->popupAt(globalPos);
+}
+
+void MainWindow::endPlanePick() {
+    m_pickingPlane = false;
+    m_viewport->clearLayer("planes");
+    m_viewport->setBody(m_document.body());
+}
+
+void MainWindow::editSketch(const std::string& featureId) {
+    if (m_sketchEditor != nullptr || m_extrudePanel != nullptr) {
+        return;
+    }
+    auto* feature = dynamic_cast<SketchFeature*>(m_document.timeline().find(featureId));
+    if (feature == nullptr) {
+        return;
+    }
     auto& timeline = m_document.timeline();
-    // Toggle: rolling to the feature that is already last re-runs the full timeline.
-    timeline.setMarker(timeline.marker() == index + 1 ? timeline.size() : index + 1);
+    m_markerBeforeEdit = timeline.marker();
+    // Show the model as it was when the sketch was made.
+    timeline.setMarker(static_cast<std::size_t>(timeline.indexOf(*feature)));
+    m_sketchFeatureId = featureId;
     recompute();
+
+    m_sketchEditor = new SketchEditor(m_viewport, this, feature->plane(), feature->sketch());
+    {
+        // Project can pick the model as it stands at this sketch, and other visible sketches.
+        std::vector<kernel::Shape> sources{m_document.body()};
+        for (std::size_t i = 0; i < timeline.marker(); ++i) {
+            const auto* other = dynamic_cast<const SketchFeature*>(&timeline.at(i));
+            if (other == nullptr || other->isSuppressed() || !other->isVisible()) {
+                continue;
+            }
+            std::vector<kernel::Shape> curves;
+            for (const sketch::Geometry& g : other->sketch().geometries()) {
+                if (g.type != sketch::GeomType::Point) {
+                    curves.push_back(kernel::makeEdge(other->plane(), SketchFeature::toPlanarCurve(g)));
+                }
+            }
+            sources.push_back(kernel::makeCompound(curves));
+        }
+        m_sketchEditor->setProjectionSources(std::move(sources));
+    }
+    connect(m_sketchEditor, &SketchEditor::contextMenuRequested, this, [this] { showMarkingMenu(m_menuPos); });
+    connect(m_sketchEditor, &SketchEditor::statusChanged, this,
+            [this](const QString& text) { statusBar()->showMessage(text); });
+    auto* group = qobject_cast<QActionGroup*>(m_sketchToolbar->property("toolGroup").value<QObject*>());
+    connect(m_sketchEditor, &SketchEditor::toolChanged, this, [group](SketchEditor::Tool tool) {
+        for (QAction* a : group->actions()) {
+            a->setChecked(a->data().toInt() == static_cast<int>(tool));
+        }
+    });
+    for (QAction* a : group->actions()) {
+        a->setChecked(false);
+    }
+
+    for (QAction* a : m_modelActions) {
+        a->setEnabled(false);
+    }
+    for (QAction* a : m_sketchActions) {
+        a->setEnabled(true);
+    }
+    m_designToolbar->hide();
+    m_sketchToolbar->show();
+    refreshSketchDisplay();
+    refreshPanels();
+    m_sketchEditor->setTool(feature->sketch().geometryCount() <= 1 ? SketchEditor::Tool::Line
+                                                                   : SketchEditor::Tool::Select);
+    m_viewport->setFocus();
+}
+
+void MainWindow::finishSketch() {
+    if (m_sketchEditor == nullptr) {
+        return;
+    }
+    sketch::Sketch result = m_sketchEditor->sketch();
+    delete m_sketchEditor;
+    m_sketchEditor = nullptr;
+
+    if (auto* feature = dynamic_cast<SketchFeature*>(m_document.timeline().find(m_sketchFeatureId))) {
+        feature->setSketch(std::move(result));
+    }
+    m_sketchFeatureId.clear();
+    m_document.timeline().setMarker(m_markerBeforeEdit);
+
+    for (QAction* a : m_sketchActions) {
+        a->setEnabled(false);
+    }
+    for (QAction* a : m_modelActions) {
+        a->setEnabled(true);
+    }
+    m_sketchToolbar->hide();
+    m_designToolbar->show();
+    recompute();
+    statusBar()->showMessage(tr("Sketch finished. Press E to extrude its profiles."));
+}
+
+void MainWindow::startExtrude(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_extrudeFeatureId = editFeatureId;
+    m_markerBeforeEdit = timeline.marker();
+
+    if (!editFeatureId.empty()) {
+        auto* feature = dynamic_cast<ExtrudeFeature*>(timeline.find(editFeatureId));
+        if (feature == nullptr) {
+            return;
+        }
+        m_extrudeParams = feature->params();
+        timeline.setMarker(static_cast<std::size_t>(timeline.indexOf(*feature)));
+        recompute();
+    } else {
+        // Default to the most recent sketch with profiles; keep profiles clicked beforehand.
+        const bool preselected = !m_extrudeParams.profiles.empty() && !m_extrudeParams.sketchId.empty();
+        const SketchFeature* latest = nullptr;
+        for (std::size_t i = 0; i < timeline.marker(); ++i) {
+            const auto* s = dynamic_cast<const SketchFeature*>(&timeline.at(i));
+            if (s != nullptr && !s->isSuppressed() && !s->profiles().empty()) {
+                latest = s;
+            }
+        }
+        if (latest == nullptr) {
+            statusBar()->showMessage(tr("Nothing to extrude: draw a closed shape in a sketch first."), 6000);
+            return;
+        }
+        const ExtrudeFeature::Params defaults;
+        if (!preselected) {
+            m_extrudeParams = defaults;
+            m_extrudeParams.sketchId = latest->id();
+            if (latest->profiles().size() == 1) {
+                m_extrudeParams.profiles = {{latest->profiles()[0].u, latest->profiles()[0].v}};
+            }
+        } else {
+            m_extrudeParams.extent = defaults.extent;
+            m_extrudeParams.distance = defaults.distance;
+            m_extrudeParams.distance2 = defaults.distance2;
+            m_extrudeParams.operation = defaults.operation;
+        }
+    }
+
+    m_extrudePanel = new ExtrudePanel(this, m_extrudeParams);
+    connect(m_extrudePanel, &ExtrudePanel::changed, this, &MainWindow::updateExtrudePreview);
+    connect(m_extrudePanel, &QDialog::accepted, this, [this] { finishExtrude(true); });
+    connect(m_extrudePanel, &QDialog::rejected, this, [this] { finishExtrude(false); });
+    m_extrudePanel->adjustSize();
+    const QRect vp = m_viewport->geometry();
+    m_extrudePanel->move(
+        mapToGlobal(QPoint(vp.right() - m_extrudePanel->width() - 16, vp.top() + 110)));
+    m_extrudePanel->show();
+    for (QAction* a : m_modelActions) {
+        a->setEnabled(false);
+    }
+    refreshSketchDisplay();
+    updateExtrudePreview();
+    statusBar()->showMessage(tr("Extrude: click profiles to add or remove them"));
+}
+
+void MainWindow::finishExtrude(bool accepted) {
+    if (m_extrudePanel == nullptr) {
+        return;
+    }
+    ExtrudePanel* panel = m_extrudePanel;
+    m_extrudePanel = nullptr;
+    panel->applyTo(m_extrudeParams);
+    panel->hide();
+    panel->deleteLater();
+    m_viewport->clearLayer("preview");
+    for (QAction* a : m_modelActions) {
+        a->setEnabled(true);
+    }
+
+    auto& timeline = m_document.timeline();
+    if (accepted && m_extrudeParams.profiles.empty()) {
+        statusBar()->showMessage(tr("Extrude cancelled: no profiles were selected"), 6000);
+        accepted = false;
+    }
+    if (accepted) {
+        if (!m_extrudeFeatureId.empty()) {
+            if (auto* feature = dynamic_cast<ExtrudeFeature*>(timeline.find(m_extrudeFeatureId))) {
+                feature->setParams(m_extrudeParams);
+            }
+            timeline.setMarker(m_markerBeforeEdit);
+        } else {
+            timeline.insert(std::make_unique<ExtrudeFeature>(m_document.nextFeatureId(), uniqueName("Extrude"),
+                                                             m_extrudeParams));
+            // As in Fusion, a sketch is hidden once a feature uses it.
+            if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(m_extrudeParams.sketchId))) {
+                sketch->setVisible(false);
+            }
+        }
+    } else if (!m_extrudeFeatureId.empty()) {
+        timeline.setMarker(m_markerBeforeEdit);
+    }
+    m_extrudeFeatureId.clear();
+    m_extrudeParams = {};
+    recompute();
+}
+
+void MainWindow::editFeature(std::size_t index) {
+    if (busy()) {
+        return;
+    }
+    const core::Feature& feature = m_document.timeline().at(index);
+    if (dynamic_cast<const SketchFeature*>(&feature) != nullptr) {
+        editSketch(feature.id());
+    } else if (dynamic_cast<const ExtrudeFeature*>(&feature) != nullptr) {
+        startExtrude(feature.id());
+    } else {
+        statusBar()->showMessage(tr("%1 features cannot be edited yet").arg(QString::fromStdString(feature.typeName())),
+                                 4000);
+    }
+}
+
+void MainWindow::deleteFeature(std::size_t index) {
+    if (busy()) {
+        return;
+    }
+    m_document.timeline().remove(index);
+    recompute();
+}
+
+// ---------------------------------------------------------------------------
+// Panels and viewport events
+
+void MainWindow::onTimelineActivated(QListWidgetItem* item) {
+    const QVariant index = item->data(kTimelineIndexRole);
+    if (index.isValid()) {
+        editFeature(index.value<std::size_t>());
+    }
+}
+
+void MainWindow::onTimelineMenu(const QPoint& pos) {
+    QListWidgetItem* item = m_timeline->itemAt(pos);
+    if (item == nullptr || !item->data(kTimelineIndexRole).isValid() || busy()) {
+        return;
+    }
+    const auto index = item->data(kTimelineIndexRole).value<std::size_t>();
+    auto& timeline = m_document.timeline();
+    core::Feature& feature = timeline.at(index);
+
+    QMenu menu(this);
+    QAction* edit = menu.addAction(tr("Edit"));
+    QAction* rollHere = menu.addAction(tr("Roll back to here"));
+    QAction* rollEnd = menu.addAction(tr("Roll to end"));
+    rollEnd->setEnabled(timeline.marker() < timeline.size());
+    QAction* suppress = menu.addAction(feature.isSuppressed() ? tr("Unsuppress") : tr("Suppress"));
+    menu.addSeparator();
+    QAction* remove = menu.addAction(tr("Delete"));
+
+    QAction* chosen = menu.exec(m_timeline->viewport()->mapToGlobal(pos));
+    if (chosen == edit) {
+        editFeature(index);
+    } else if (chosen == rollHere) {
+        timeline.setMarker(index + 1);
+        recompute();
+    } else if (chosen == rollEnd) {
+        timeline.setMarker(timeline.size());
+        recompute();
+    } else if (chosen == suppress) {
+        feature.setSuppressed(!feature.isSuppressed());
+        recompute();
+    } else if (chosen == remove) {
+        deleteFeature(index);
+    }
+}
+
+void MainWindow::onBrowserActivated(QTreeWidgetItem* item) {
+    const QString id = item->data(0, kFeatureIdRole).toString();
+    if (!id.isEmpty()) {
+        editSketch(id.toStdString());
+    }
+}
+
+void MainWindow::onBrowserChanged(QTreeWidgetItem* item) {
+    const QString id = item->data(0, kFeatureIdRole).toString();
+    if (auto* sketch = dynamic_cast<SketchFeature*>(m_document.timeline().find(id.toStdString()))) {
+        sketch->setVisible(item->checkState(0) == Qt::Checked);
+        refreshSketchDisplay();
+    }
+}
+
+void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*modifiers*/) {
+    if (m_sketchEditor != nullptr) {
+        return;
+    }
+    const auto pick = m_viewport->pickAt(pos);
+    if (m_pickingPlane) {
+        if (!pick) {
+            return;
+        }
+        if (pick->layer == "planes") {
+            const kernel::Plane planes[] = {kernel::Plane::xy(), kernel::Plane::xz(), kernel::Plane::yz()};
+            const char* names[] = {"XY", "XZ", "YZ"};
+            endPlanePick();
+            createSketch(planes[pick->tag], names[pick->tag]);
+        } else if (pick->layer == "body" && !pick->face.isNull()) {
+            if (const auto plane = kernel::planeOfFace(pick->face)) {
+                endPlanePick();
+                createSketch(*plane, "Face");
+            } else {
+                statusBar()->showMessage(tr("That face is not flat; pick a planar face or an origin plane"));
+            }
+        }
+        return;
+    }
+    if (!pick || pick->layer != "profiles" || pick->tag < 0 ||
+        pick->tag >= static_cast<int>(m_profileTable.size())) {
+        return;
+    }
+    const ProfileEntry& entry = m_profileTable[static_cast<std::size_t>(pick->tag)];
+    const auto* sketch = dynamic_cast<const SketchFeature*>(m_document.timeline().find(entry.sketchId));
+    if (sketch == nullptr) {
+        return;
+    }
+    // One extrude takes profiles from one sketch.
+    if (m_extrudeParams.sketchId != entry.sketchId) {
+        m_extrudeParams.sketchId = entry.sketchId;
+        m_extrudeParams.profiles.clear();
+    }
+    const int index = kernel::findProfile(sketch->plane(), sketch->profiles(), entry.u, entry.v);
+    auto& refs = m_extrudeParams.profiles;
+    const auto before = refs.size();
+    std::erase_if(refs, [&](const ExtrudeFeature::ProfileRef& r) { return refersTo(*sketch, r, index); });
+    if (refs.size() == before) {
+        refs.push_back({entry.u, entry.v});
+    }
+    if (m_extrudePanel != nullptr) {
+        m_extrudePanel->setProfileCount(static_cast<int>(refs.size()));
+        updateExtrudePreview();
+    } else {
+        statusBar()->showMessage(tr("%n profile(s) selected. Press E to extrude.", nullptr, static_cast<int>(refs.size())));
+    }
+    refreshSketchDisplay();
+}
+
+void MainWindow::updateExtrudePreview() {
+    if (m_extrudePanel == nullptr) {
+        return;
+    }
+    m_extrudePanel->applyTo(m_extrudeParams);
+    m_extrudePanel->setProfileCount(static_cast<int>(m_extrudeParams.profiles.size()));
+    const auto* sketch = dynamic_cast<const SketchFeature*>(m_document.timeline().find(m_extrudeParams.sketchId));
+    if (sketch == nullptr || m_extrudeParams.profiles.empty()) {
+        m_viewport->clearLayer("preview");
+        m_extrudePanel->setMessage({});
+        return;
+    }
+    try {
+        viewer::DisplayItem item;
+        item.shape = ExtrudeFeature::buildTool(*sketch, m_extrudeParams);
+        item.style.shaded = true;
+        item.style.transparency = 0.45;
+        item.style.color = m_extrudeParams.operation == features::BodyOperation::Cut ? QColor(220, 60, 60)
+                                                                                     : QColor(60, 140, 230);
+        m_viewport->setLayer("preview", {item});
+        m_extrudePanel->setMessage({});
+    } catch (const std::exception& e) {
+        m_viewport->clearLayer("preview");
+        m_extrudePanel->setMessage(QString::fromUtf8(e.what()));
+    }
 }
 
 void MainWindow::recompute() {
     m_document.recompute();
+    if (!m_loading && !m_dirty) {
+        m_dirty = true;
+        updateTitle();
+    }
     m_viewport->setBody(m_document.body());
     refreshPanels();
-    statusBar()->showMessage(
-        tr("Volume: %1 mm³").arg(kernel::volume(m_document.body()), 0, 'f', 3));
+    refreshSketchDisplay();
+    if (m_sketchEditor == nullptr) {
+        const auto& timeline = m_document.timeline();
+        for (std::size_t i = 0; i < timeline.size(); ++i) {
+            if (timeline.at(i).state() == core::FeatureState::Error) {
+                statusBar()->showMessage(tr("%1: %2")
+                                             .arg(QString::fromStdString(timeline.at(i).name()),
+                                                  QString::fromStdString(timeline.at(i).errorMessage())));
+                return;
+            }
+        }
+        if (!m_document.body().isNull()) {
+            statusBar()->showMessage(tr("Volume: %1 mm³").arg(kernel::volume(m_document.body()), 0, 'f', 3));
+        }
+    }
+}
+
+void MainWindow::refreshSketchDisplay() {
+    std::vector<viewer::DisplayItem> curves;
+    std::vector<viewer::DisplayItem> profiles;
+    m_profileTable.clear();
+    const auto& timeline = m_document.timeline();
+    for (std::size_t i = 0; i < timeline.marker() && i < timeline.size(); ++i) {
+        const auto* sketch = dynamic_cast<const SketchFeature*>(&timeline.at(i));
+        if (sketch == nullptr || sketch->isSuppressed() || !sketch->isVisible() || sketch->id() == m_sketchFeatureId) {
+            continue;
+        }
+        for (const sketch::Geometry& g : sketch->sketch().geometries()) {
+            if (g.type == sketch::GeomType::Point) {
+                continue;
+            }
+            viewer::DisplayItem item;
+            item.shape = kernel::makeEdge(sketch->plane(), SketchFeature::toPlanarCurve(g));
+            item.style.color = g.construction ? kConstructionCurve : g.external ? QColor(150, 60, 150) : kSketchCurve;
+            item.style.dashed = g.construction;
+            item.style.lineWidth = 1.5;
+            curves.push_back(item);
+        }
+        if (m_sketchEditor != nullptr) {
+            continue;
+        }
+        const bool fromThisSketch = m_extrudeParams.sketchId == sketch->id();
+        for (std::size_t k = 0; k < sketch->profiles().size(); ++k) {
+            const kernel::Profile& p = sketch->profiles()[k];
+            bool selected = false;
+            if (fromThisSketch) {
+                for (const auto& ref : m_extrudeParams.profiles) {
+                    selected = selected || refersTo(*sketch, ref, static_cast<int>(k));
+                }
+            }
+            viewer::DisplayItem item;
+            item.shape = p.face;
+            item.style.shaded = true;
+            item.style.transparency = selected ? 0.3 : 0.65;
+            item.style.color = selected ? kProfileSelected : kProfileIdle;
+            item.style.pickable = true;
+            item.style.tag = static_cast<int>(m_profileTable.size());
+            profiles.push_back(item);
+            m_profileTable.push_back({sketch->id(), p.u, p.v});
+        }
+    }
+    m_viewport->setLayer("sketches", curves);
+    m_viewport->setLayer("profiles", profiles);
 }
 
 void MainWindow::refreshPanels() {
     const auto& timeline = m_document.timeline();
 
     m_timeline->clear();
+    auto featureIcon = [](const core::Feature& feature) {
+        const std::string type = feature.typeName();
+        if (type == "Sketch") {
+            return icon("sketch");
+        }
+        if (type == "Extrude") {
+            return icon("extrude");
+        }
+        if (type == "Box") {
+            return icon("box");
+        }
+        return icon("import");
+    };
+    auto addMarker = [this] {
+        // The rollback marker: a slim bar between features.
+        QPixmap bar(22, 22);
+        bar.fill(Qt::transparent);
+        QPainter p(&bar);
+        p.fillRect(QRect(9, 1, 4, 20), QColor(6, 150, 215));
+        p.end();
+        auto* item = new QListWidgetItem(QIcon(bar), QString(), m_timeline);
+        item->setFlags(Qt::ItemIsEnabled);
+        item->setToolTip(tr("Rollback marker: features to the right are not computed"));
+    };
     for (std::size_t i = 0; i < timeline.size(); ++i) {
+        if (i == timeline.marker()) {
+            addMarker();
+        }
         const core::Feature& feature = timeline.at(i);
-        auto* item = new QListWidgetItem(QString::fromStdString(feature.name()), m_timeline);
-        QString tip = QString::fromStdString(feature.typeName());
+        QString tip = QString::fromStdString(feature.name()) + " (" + QString::fromStdString(feature.typeName()) + ")";
+        QIcon featureIco = featureIcon(feature);
+        const bool active = i < timeline.marker() && !feature.isSuppressed();
+        QPixmap pix = featureIco.pixmap(QSize(22, 22), active ? QIcon::Normal : QIcon::Disabled);
         if (feature.state() == core::FeatureState::Error) {
-            item->setForeground(Qt::red);
+            QPainter p(&pix);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(Qt::white, 1));
+            p.setBrush(QColor(214, 64, 52));
+            p.drawEllipse(QRectF(pix.width() / pix.devicePixelRatio() - 9, 0, 9, 9));
             tip += "\n" + QString::fromStdString(feature.errorMessage());
         }
-        if (i >= timeline.marker()) {
-            item->setForeground(Qt::gray);
+        if (feature.isSuppressed()) {
+            tip += tr("\nSuppressed");
         }
-        item->setToolTip(tip);
+        auto* item = new QListWidgetItem(QIcon(pix), QString(), m_timeline);
+        item->setData(kTimelineIndexRole, QVariant::fromValue(i));
+        item->setToolTip(tip + tr("\nDouble-click to edit; right-click for more"));
+        if (feature.id() == m_sketchFeatureId || feature.id() == m_extrudeFeatureId) {
+            item->setSelected(true);
+        }
+    }
+    if (timeline.marker() >= timeline.size() && timeline.size() > 0) {
+        addMarker();
     }
 
+    const QSignalBlocker block(m_browser);
     m_browser->clear();
-    auto* root = new QTreeWidgetItem(m_browser, {tr("(Unsaved)")});
-    auto* bodies = new QTreeWidgetItem(root, {tr("Bodies")});
-    if (!m_document.body().isNull()) {
-        new QTreeWidgetItem(bodies, {tr("Body1")});
-    }
+    auto* root = new QTreeWidgetItem(m_browser, {m_path.isEmpty() ? tr("(Unsaved)") : QFileInfo(m_path).completeBaseName()});
+    root->setIcon(0, icon("body"));
     new QTreeWidgetItem(root, {tr("Origin")});
+    root->child(0)->setIcon(0, icon("origin"));
+    auto* sketches = new QTreeWidgetItem(root, {tr("Sketches")});
+    sketches->setIcon(0, icon("folder"));
+    for (std::size_t i = 0; i < timeline.size(); ++i) {
+        const auto* s = dynamic_cast<const SketchFeature*>(&timeline.at(i));
+        if (s == nullptr) {
+            continue;
+        }
+        auto* item = new QTreeWidgetItem(sketches, {QString::fromStdString(s->name())});
+        item->setIcon(0, icon("sketch"));
+        item->setData(0, kFeatureIdRole, QString::fromStdString(s->id()));
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(0, s->isVisible() ? Qt::Checked : Qt::Unchecked);
+        item->setToolTip(0, tr("On the %1 plane. Double-click to edit.").arg(QString::fromStdString(s->planeName())));
+    }
+    auto* bodies = new QTreeWidgetItem(root, {tr("Bodies")});
+    bodies->setIcon(0, icon("folder"));
+    const int count = m_document.body().isNull() ? 0 : kernel::solidCount(m_document.body());
+    for (int i = 1; i <= count; ++i) {
+        (new QTreeWidgetItem(bodies, {tr("Body%1").arg(i)}))->setIcon(0, icon("body"));
+    }
     m_browser->expandAll();
 }
 

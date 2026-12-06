@@ -2,7 +2,7 @@
 
 Open-source, Linux-only parametric CAD with a Fusion 360-style workflow: sketches, a feature timeline, components and joints, drawings, rendering and FEA. No cloud features.
 
-Status: early skeleton (Phase 0). See [docs/PLAN.md](docs/PLAN.md) for the architecture and roadmap.
+Status: early (Phases 1-2 in progress): sketches with constraints and dimensions, extrude, save/open. See [docs/PLAN.md](docs/PLAN.md) for the architecture and roadmap.
 
 ## Stack
 
@@ -22,6 +22,16 @@ ctest --preset release
 ```
 
 On Wayland the app runs through XWayland (`QT_QPA_PLATFORM=xcb` is set automatically) because the OCCT viewer uses a native X11 window.
+
+## Modelling
+
+- **Create Sketch**, then click an origin plane or a flat face of the model. Draw with Line (L), Rectangle (R), Circle (C), Arc (A, three points) and Point; clicks snap to existing points and curves and add the matching constraints, and nearly horizontal or vertical lines snap and are constrained. After the first click, type values instead of dragging: rectangle width, Tab, height; line length, Tab, angle; circle diameter; Enter places the shape, and each typed value becomes a dimension. Esc or right-click ends a tool.
+- Trim (T) removes the piece of a curve between its nearest intersections; Extend grows a line or arc end to the next curve; Project (P, the CREATE row's Project / Include button) brings model edges and faces, or other sketches' curves, into the sketch as fixed (purple) geometry that can be constrained to and closes profiles.
+- In the Select tool, click or Shift-click geometry and apply constraints from the sketch toolbar; drag points, lines and circles; Delete removes; X toggles construction. Sketch Dimension (D) works as in Fusion: click a line, circle or arc, or two items (points, lines, circle centres), move the cursor to place the dimension (beside or above a slanted pair gives vertical or horizontal instead of aligned), click, then type the value and press Enter. If the sketch already fixes that size, it becomes a driven dimension, shown in brackets. Double-click a dimension to retype it. Blue geometry can still move, black is fully constrained.
+- The interface follows Fusion's: a light ribbon with SOLID and SKETCH tabs, icon buttons in CREATE / MODIFY / CONSTRAINTS groups whose titles open the full menus, a browser with visibility checkboxes, and a timeline of feature icons with roll-back controls along the bottom. While sketching, the SKETCH tab replaces SOLID; right-click for the marking menu. **FINISH SKETCH** (the green button, or Ctrl+Enter), then **Extrude** (E): click profiles to add or remove them, set distance, direction and operation, and watch the preview.
+- Double-click a timeline entry (or a sketch in the browser) to edit it; right-click for roll back, suppress and delete. File > Save writes a `.f540` design ([format](docs/formats/f540.md)).
+- Right-click the viewport for Fusion's marking menu: Repeat and common commands in a ring around the cursor (click one, or click in its direction), more in the list below; in a sketch it leads with Finish Sketch and offers constraints for the selection, and during Extrude it offers OK / Cancel.
+- Navigation as in Fusion: middle-drag pans, right-drag or Shift+middle-drag orbits around the point under the cursor (a right click without dragging opens the marking menu), double-clicking the wheel fits the view, the wheel zooms; View > Home (Shift+F6) returns to the isometric view.
 
 ## Opening Fusion 360 files
 

@@ -9,15 +9,29 @@ endif()
 
 add_executable(fission_tests
     kernel/test_primitives.cpp
+    kernel/test_planar.cpp
     core/test_timeline.cpp
+    core/test_json.cpp
+    sketch/test_solver.cpp
+    sketch/test_edit.cpp
+    features/test_sketch_extrude.cpp
     io/test_sab.cpp
     io/test_f3d_design.cpp
     io/test_f3d_samples.cpp
+    io/test_design_file.cpp
 )
-target_link_libraries(fission_tests PRIVATE Fission::features Fission::io Catch2::Catch2WithMain)
+target_link_libraries(fission_tests PRIVATE Fission::features Fission::sketch Fission::io Catch2::Catch2WithMain)
 fission_set_warnings(fission_tests)
 target_compile_definitions(fission_tests PRIVATE FISSION_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
 include(Catch)
 # Catch2 exits with 4 when every selected test is skipped (e.g. no local .f3d samples).
 catch_discover_tests(fission_tests PROPERTIES SKIP_RETURN_CODE 4)
+
+# Drives the real UI on a display; run by hand, not by ctest.
+if(FISSION_BUILD_APP)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_executable(fission_gui_smoke gui/sketch_smoke.cpp)
+    target_link_libraries(fission_gui_smoke PRIVATE Fission::ui Qt6::Test)
+    fission_set_warnings(fission_gui_smoke)
+endif()

@@ -1,0 +1,142 @@
+#pragma once
+
+#include <vector>
+
+namespace fission::sketch {
+
+// 2D vector in sketch coordinates (mm).
+struct Vec2 {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+inline Vec2 operator+(Vec2 a, Vec2 b) { return {a.x + b.x, a.y + b.y}; }
+inline Vec2 operator-(Vec2 a, Vec2 b) { return {a.x - b.x, a.y - b.y}; }
+inline Vec2 operator*(Vec2 a, double s) { return {a.x * s, a.y * s}; }
+double length(Vec2 v);
+
+enum class GeomType {
+    Point,
+    Line,
+    Circle,
+    Arc,
+};
+
+// Which part of a geometry a constraint refers to: the curve itself, or one of its points.
+// A Point geometry's position is its Start.
+enum class Role {
+    Edge,
+    Start,
+    End,
+    Center,
+};
+
+struct Geometry {
+    GeomType type = GeomType::Point;
+    // Point: a.  Line: from a to b.  Circle: centre c, radius r.
+    // Arc: centre c, counter-clockwise from a to b; the solver keeps |a - c| == |b - c|.
+    Vec2 a;
+    Vec2 b;
+    Vec2 c;
+    double r = 0.0;
+    // Construction geometry is drawn dashed and never forms profiles.
+    bool construction = false;
+    // External geometry (the origin, projected model edges) is fixed: the solver never
+    // moves it. Projected curves still bound profiles unless marked construction.
+    bool external = false;
+
+    [[nodiscard]] double radius() const; // Circle: r; Arc: |a - c|
+};
+
+struct Ref {
+    int geom = -1;
+    Role role = Role::Edge;
+
+    [[nodiscard]] bool valid() const { return geom >= 0; }
+    friend bool operator==(const Ref&, const Ref&) = default;
+};
+
+enum class ConstraintType {
+    // Geometric
+    Coincident,    // a, b: points
+    PointOnObject, // a: point, b: line / circle / arc edge
+    Horizontal,    // a: line edge, or a and b: points
+    Vertical,      // a: line edge, or a and b: points
+    Parallel,      // a, b: lines
+    Perpendicular, // a, b: lines
+    Tangent,       // a, b: line / circle / arc edges; value2 records which side
+    Equal,         // a, b: two lines (length) or two circles/arcs (radius)
+    Midpoint,      // a: point, b: line
+    Concentric,    // a, b: circles/arcs
+    Collinear,     // a, b: lines
+    Symmetric,     // a, b: points, c: line of symmetry
+    Fix,           // a: point, held at (value, value2)
+    // Dimensions (value is mm or radians)
+    Distance,  // a: line edge (length); or a, b: points; or a: point, b: line
+    DistanceX, // a, b: points, or a: line edge; signed b.x - a.x
+    DistanceY, // a, b: points, or a: line edge; signed b.y - a.y
+    Radius,    // a: circle / arc
+    Diameter,  // a: circle / arc
+    Angle,     // a, b: lines; counter-clockwise from a to b
+};
+
+bool isDimension(ConstraintType type);
+
+struct Constraint {
+    ConstraintType type = ConstraintType::Coincident;
+    Ref a;
+    Ref b;
+    Ref c;
+    double value = 0.0;
+    // Fix: y. Tangent: side (line/circle: +1 or -1; two circles: 0 external, +1 or -1 internal).
+    // Distance from a point to a line: side (+1 or -1).
+    double value2 = 0.0;
+    // A driven (reference) dimension only reports its value.
+    bool driving = true;
+    // Where the UI draws a dimension, relative to its default position.
+    Vec2 labelOffset;
+};
+
+// A sketch: geometry, and the constraints that tie it together. Plain value type,
+// so editors can copy it freely for undo or trial solves.
+class Sketch {
+public:
+    // A new sketch holds one external point: the projected origin (geometry 0).
+    Sketch();
+
+    [[nodiscard]] const std::vector<Geometry>& geometries() const { return m_geometries; }
+    [[nodiscard]] std::vector<Geometry>& geometries() { return m_geometries; }
+    [[nodiscard]] const Geometry& geometry(int index) const;
+    [[nodiscard]] Geometry& geometry(int index);
+    [[nodiscard]] int geometryCount() const { return static_cast<int>(m_geometries.size()); }
+
+    [[nodiscard]] const std::vector<Constraint>& constraints() const { return m_constraints; }
+    [[nodiscard]] std::vector<Constraint>& constraints() { return m_constraints; }
+
+    int addPoint(Vec2 p, bool construction = false);
+    int addLine(Vec2 a, Vec2 b, bool construction = false);
+    int addCircle(Vec2 centre, double radius, bool construction = false);
+    // Counter-clockwise arc around `centre` from `start` to `end`. `end` is moved onto
+    // the circle through `start`.
+    int addArc(Vec2 centre, Vec2 start, Vec2 end, bool construction = false);
+    int addGeometry(const Geometry& geometry);
+
+    // Appends without checking; see solver.h for checked addition.
+    int addConstraint(const Constraint& constraint);
+
+    // Removes geometry (except the origin, geometry 0) and every constraint that refers to it.
+    void removeGeometries(std::vector<int> indices);
+    void removeConstraints(std::vector<int> indices);
+
+    [[nodiscard]] Vec2 point(Ref ref) const;
+    void setPoint(Ref ref, Vec2 p);
+
+    // The points a geometry exposes for snapping and constraints.
+    [[nodiscard]] static std::vector<Role> pointRoles(GeomType type);
+
+private:
+    std::vector<Geometry> m_geometries;
+    std::vector<Constraint> m_constraints;
+};
+
+} // namespace fission::sketch
