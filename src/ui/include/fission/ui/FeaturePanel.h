@@ -7,6 +7,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
+class QSpinBox;
 
 namespace fission::ui {
 
@@ -24,6 +25,9 @@ public:
     QDoubleSpinBox* addLength(const QString& label, double value, double minimum = -1.0e6);
     QDoubleSpinBox* addAngle(const QString& label, double value);
     QComboBox* addChoice(const QString& label, const QStringList& items, int current = 0);
+    QSpinBox* addCount(const QString& label, int value, int minimum = 1, int maximum = 500);
+    // Shows or hides the row holding `field` (options that only apply to some choices).
+    void setRowVisible(QWidget* field, bool visible);
     void setMessage(const QString& message);
     // Places the panel at the top right of `area` (global coordinates) and shows it.
     void showBeside(const QRect& area);

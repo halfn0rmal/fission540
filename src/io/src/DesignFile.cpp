@@ -2,7 +2,10 @@
 
 #include "fission/core/Json.h"
 #include "fission/features/BoxFeature.h"
+#include "fission/features/ConstructionPlaneFeature.h"
 #include "fission/features/DressUpFeature.h"
+#include "fission/features/HoleFeature.h"
+#include "fission/features/PatternFeature.h"
 #include "fission/features/ExtrudeFeature.h"
 #include "fission/features/RevolveFeature.h"
 #include "fission/features/ImportedBodyFeature.h"
@@ -114,6 +117,23 @@ constexpr Names<features::DressUpFeature::Kind, 3> kDressUps{{{
     {features::DressUpFeature::Kind::Shell, "shell"},
 }}};
 
+constexpr Names<features::HoleFeature::Kind, 3> kHoleKinds{{{
+    {features::HoleFeature::Kind::Simple, "simple"},
+    {features::HoleFeature::Kind::Counterbore, "counterbore"},
+    {features::HoleFeature::Kind::Countersink, "countersink"},
+}}};
+
+constexpr Names<features::PatternFeature::Kind, 2> kPatternKinds{{{
+    {features::PatternFeature::Kind::Rectangular, "rectangular"},
+    {features::PatternFeature::Kind::Circular, "circular"},
+}}};
+
+constexpr Names<features::PatternFeature::Axis, 3> kPatternAxes{{{
+    {features::PatternFeature::Axis::X, "x"},
+    {features::PatternFeature::Axis::Y, "y"},
+    {features::PatternFeature::Axis::Z, "z"},
+}}};
+
 Json vec2(sketch::Vec2 v) {
     Json a = Json::array();
     a.push(v.x);
@@ -168,6 +188,9 @@ Json writeSketch(const features::SketchFeature& f) {
     plane["xDir"] = vec3(p.xDir.x, p.xDir.y, p.xDir.z);
     plane["normal"] = vec3(p.normal.x, p.normal.y, p.normal.z);
     j["plane"] = plane;
+    if (!f.planeFeatureId().empty()) {
+        j["planeFeature"] = f.planeFeatureId();
+    }
     j["visible"] = f.isVisible();
 
     Json geoms = Json::array();
@@ -242,6 +265,7 @@ std::unique_ptr<core::Feature> readSketch(const std::string& id, const std::stri
     plane.normal = {n[0], n[1], n[2]};
     auto f = std::make_unique<features::SketchFeature>(id, name, plane, pj.string("name", ""));
     f->setVisible(j.boolean("visible", true));
+    f->setPlaneFeatureId(j.string("planeFeature", ""));
 
     sketch::Sketch s;
     s.geometries().clear(); // the file lists every geometry, the origin included
@@ -376,6 +400,115 @@ std::unique_ptr<core::Feature> readDressUp(const std::string& id, const std::str
     return std::make_unique<features::DressUpFeature>(id, name, p);
 }
 
+Json planeJson(const kernel::Plane& p) {
+    Json j = Json::object();
+    j["origin"] = vec3(p.origin.x, p.origin.y, p.origin.z);
+    j["xDir"] = vec3(p.xDir.x, p.xDir.y, p.xDir.z);
+    j["normal"] = vec3(p.normal.x, p.normal.y, p.normal.z);
+    return j;
+}
+
+kernel::Plane readPlane(const Json& j) {
+    kernel::Plane plane;
+    const auto o = readVec3(j.at("origin"));
+    const auto x = readVec3(j.at("xDir"));
+    const auto n = readVec3(j.at("normal"));
+    plane.origin = {o[0], o[1], o[2]};
+    plane.xDir = {x[0], x[1], x[2]};
+    plane.normal = {n[0], n[1], n[2]};
+    return plane;
+}
+
+Json writePlane(const features::ConstructionPlaneFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["base"] = p.baseName;
+    j["basePlane"] = planeJson(p.base);
+    j["offset"] = p.offset;
+    j["visible"] = f.isVisible();
+    return j;
+}
+
+std::unique_ptr<core::Feature> readPlaneFeature(const std::string& id, const std::string& name, const Json& j) {
+    features::ConstructionPlaneFeature::Params p;
+    p.baseName = j.string("base", "XY");
+    p.base = readPlane(j.at("basePlane"));
+    p.offset = j.at("offset").number();
+    auto f = std::make_unique<features::ConstructionPlaneFeature>(id, name, p);
+    f->setVisible(j.boolean("visible", true));
+    return f;
+}
+
+Json writeHole(const features::HoleFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["sketch"] = p.sketchId;
+    j["kind"] = kHoleKinds.name(p.kind);
+    j["diameter"] = p.diameter;
+    j["depth"] = p.depth;
+    j["throughAll"] = p.throughAll;
+    j["tipAngle"] = p.tipAngle;
+    j["boreDiameter"] = p.boreDiameter;
+    j["boreDepth"] = p.boreDepth;
+    j["sinkDiameter"] = p.sinkDiameter;
+    j["sinkAngle"] = p.sinkAngle;
+    return j;
+}
+
+std::unique_ptr<core::Feature> readHole(const std::string& id, const std::string& name, const Json& j) {
+    features::HoleFeature::Params p;
+    p.sketchId = j.at("sketch").string();
+    p.kind = kHoleKinds.value(j.at("kind").string());
+    p.diameter = j.at("diameter").number();
+    p.depth = j.at("depth").number();
+    p.throughAll = j.boolean("throughAll", false);
+    p.tipAngle = j.number("tipAngle", 118.0);
+    p.boreDiameter = j.number("boreDiameter", p.boreDiameter);
+    p.boreDepth = j.number("boreDepth", p.boreDepth);
+    p.sinkDiameter = j.number("sinkDiameter", p.sinkDiameter);
+    p.sinkAngle = j.number("sinkAngle", p.sinkAngle);
+    return std::make_unique<features::HoleFeature>(id, name, p);
+}
+
+Json writePattern(const features::PatternFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["kind"] = kPatternKinds.name(p.kind);
+    Json ids = Json::array();
+    for (const auto& id : p.features) {
+        ids.push(id);
+    }
+    j["features"] = ids;
+    j["direction1"] = kPatternAxes.name(p.direction1);
+    j["count1"] = p.count1;
+    j["spacing1"] = p.spacing1;
+    j["direction2"] = kPatternAxes.name(p.direction2);
+    j["count2"] = p.count2;
+    j["spacing2"] = p.spacing2;
+    j["axis"] = kPatternAxes.name(p.axis);
+    j["count"] = p.count;
+    j["angle"] = p.angle;
+    return j;
+}
+
+std::unique_ptr<core::Feature> readPattern(const std::string& id, const std::string& name, const Json& j) {
+    features::PatternFeature::Params p;
+    p.kind = kPatternKinds.value(j.at("kind").string());
+    for (const Json& f : j.at("features").items()) {
+        p.features.push_back(f.string());
+    }
+    p.direction1 = kPatternAxes.value(j.at("direction1").string());
+    p.count1 = j.at("count1").integer();
+    p.spacing1 = j.at("spacing1").number();
+    p.direction2 = kPatternAxes.value(j.at("direction2").string());
+    p.count2 = j.at("count2").integer();
+    p.spacing2 = j.at("spacing2").number();
+    p.axis = kPatternAxes.value(j.at("axis").string());
+    p.count = j.at("count").integer();
+    p.angle = j.at("angle").number();
+    return std::make_unique<features::PatternFeature>(id, name, p);
+}
+
 Json writeBox(const features::BoxFeature& f) {
     const auto& p = f.params();
     Json j = Json::object();
@@ -428,6 +561,15 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* d = dynamic_cast<const features::DressUpFeature*>(&f)) {
             fj["type"] = "dressUp";
             fj["dressUp"] = writeDressUp(*d);
+        } else if (const auto* cp = dynamic_cast<const features::ConstructionPlaneFeature*>(&f)) {
+            fj["type"] = "plane";
+            fj["plane"] = writePlane(*cp);
+        } else if (const auto* h = dynamic_cast<const features::HoleFeature*>(&f)) {
+            fj["type"] = "hole";
+            fj["hole"] = writeHole(*h);
+        } else if (const auto* pt = dynamic_cast<const features::PatternFeature*>(&f)) {
+            fj["type"] = "pattern";
+            fj["pattern"] = writePattern(*pt);
         } else if (const auto* b = dynamic_cast<const features::BoxFeature*>(&f)) {
             fj["type"] = "box";
             fj["box"] = writeBox(*b);
@@ -474,6 +616,12 @@ void designFromJson(const std::string& text, core::Document& document) {
                 f = readRevolve(id, name, fj.at("revolve"));
             } else if (type == "dressUp") {
                 f = readDressUp(id, name, fj.at("dressUp"));
+            } else if (type == "plane") {
+                f = readPlaneFeature(id, name, fj.at("plane"));
+            } else if (type == "hole") {
+                f = readHole(id, name, fj.at("hole"));
+            } else if (type == "pattern") {
+                f = readPattern(id, name, fj.at("pattern"));
             } else if (type == "box") {
                 f = readBox(id, name, fj.at("box"));
             } else if (type == "import") {

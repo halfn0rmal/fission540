@@ -18,6 +18,7 @@
 #include <QDir>
 #include <QFile>
 #include <QDoubleSpinBox>
+#include <QSpinBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QTest>
@@ -425,6 +426,65 @@ int main(int argc, char* argv[]) {
         ok = ok && tools.profiles().size() == 3 && filletArcs == 1 && slotArcs == 2;
     }
 
+    // Offset Plane 25 mm above XY, a sketch on it with two points, through-all holes down
+    // from there, and a rectangular pattern of the holes.
+    auto panelTitled = [](const QString& title) -> QDialog* {
+        for (QWidget* top : QApplication::topLevelWidgets()) {
+            if (auto* d = qobject_cast<QDialog*>(top); d != nullptr && d->isVisible() && d->windowTitle() == title) {
+                return d;
+            }
+        }
+        std::fprintf(stderr, "no %s panel\n", qPrintable(title));
+        std::exit(2);
+    };
+    auto accept = [](QDialog* d) {
+        d->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        QTest::qWait(500);
+    };
+    trigger("Home");
+    trigger("Offset &Plane");
+    QTest::qWait(300);
+    QDialog* planePanel = panelTitled("Offset Plane");
+    planePanel->findChildren<QDoubleSpinBox*>().at(0)->setValue(25.0);
+    QTest::qWait(300);
+    accept(planePanel);
+    trigger("Create Sketch");
+    QTest::qWait(300);
+    // In front of every origin plane and above the body, so the offset plane is nearest.
+    click(at(10, -10, 25));
+    QTest::qWait(500);
+    trigger("Point");
+    click(at(8, 8, 25));
+    click(at(8, 17, 25));
+    trigger("Line");
+    clickFinish();
+    trigger("&Hole");
+    QTest::qWait(300);
+    QDialog* holePanel = panelTitled("Hole");
+    holePanel->findChildren<QComboBox*>().at(2)->setCurrentIndex(1); // extent: All
+    holePanel->findChildren<QDoubleSpinBox*>().at(0)->setValue(3.0);
+    QTest::qWait(300);
+    accept(holePanel);
+    trigger("Rectangular Pattern");
+    QTest::qWait(300);
+    QDialog* patternPanel = panelTitled("Rectangular Pattern");
+    patternPanel->findChildren<QSpinBox*>().at(0)->setValue(2);
+    patternPanel->findChildren<QDoubleSpinBox*>().at(0)->setValue(5.0);
+    QTest::qWait(400);
+    screenshot("7c-pattern-preview");
+    accept(patternPanel);
+    trigger("Home");
+    screenshot("7d-holes");
+    const double drilled = cut - 4.0 * std::numbers::pi * 2.25 * 15.0;
+    actual = kernel::volume(w.document().body());
+    std::printf("plane %s, after holes and pattern %.3f (expected %.3f)\n",
+                w.document().timeline().at(7).typeName() == "Sketch" &&
+                        static_cast<const features::SketchFeature&>(w.document().timeline().at(7)).plane().origin.z == 25.0
+                    ? "used by the sketch"
+                    : "NOT USED",
+                actual, drilled);
+    ok = ok && near(actual, drilled, 1e-6);
+
     // Save, reopen, and check the design rebuilds the same.
     const QString file = QDir::temp().filePath("fission540-smoke.f540");
     io::saveDesign(w.document(), file.toStdString());
@@ -434,7 +494,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, cut, 1e-9) && w.document().timeline().size() == 6;
+    ok = ok && near(reopened, drilled, 1e-9) && w.document().timeline().size() == 10;
     screenshot("8-reopened");
     QFile::remove(file);
 

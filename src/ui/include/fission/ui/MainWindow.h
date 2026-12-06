@@ -1,7 +1,10 @@
 #pragma once
 
 #include "fission/core/Document.h"
+#include "fission/features/ConstructionPlaneFeature.h"
 #include "fission/features/DressUpFeature.h"
+#include "fission/features/HoleFeature.h"
+#include "fission/features/PatternFeature.h"
 #include "fission/features/ExtrudeFeature.h"
 #include "fission/features/RevolveFeature.h"
 #include "fission/kernel/Shape.h"
@@ -18,6 +21,7 @@ class QAction;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QSpinBox;
 class QListWidget;
 class QListWidgetItem;
 class QToolBar;
@@ -69,7 +73,9 @@ private:
     // Modelling commands.
     void addBox();
     void importFile();
-    void createSketch(const kernel::Plane& plane, const std::string& planeName);
+    void createSketch(const kernel::Plane& plane, const std::string& planeName, const std::string& planeFeatureId = {});
+    // Origin planes to click, and the model's faces pickable (sketch placement, Offset Plane).
+    void showPlaneChoices();
     // Create Sketch without a plane: the user clicks an origin plane or a flat face.
     void pickSketchPlane();
     void endPlanePick();
@@ -85,6 +91,11 @@ private:
     void dressUpClick(const kernel::Point3& at);
     void fillAxisChoices();
     void readCommandPanel();
+    void startOffsetPlane(const std::string& editFeatureId = {});
+    void startHole(const std::string& editFeatureId = {});
+    void startPattern(features::PatternFeature::Kind kind, const std::string& editFeatureId = {});
+    // Shows the command's panel and locks the other model commands until it closes.
+    void openCommandPanel();
     void editFeature(std::size_t index);
     void deleteFeature(std::size_t index);
 
@@ -128,6 +139,8 @@ private:
     QAction* m_filletAction = nullptr;
     QAction* m_chamferAction = nullptr;
     QAction* m_shellAction = nullptr;
+    QAction* m_holeAction = nullptr;
+    QAction* m_planeAction = nullptr;
 
     // Choosing a sketch plane.
     bool m_pickingPlane = false;
@@ -148,6 +161,9 @@ private:
         None,
         Revolve,
         DressUp,
+        Plane,
+        Hole,
+        Pattern,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -159,6 +175,15 @@ private:
     QDoubleSpinBox* m_panelSize = nullptr;
     QComboBox* m_panelAxis = nullptr;
     QComboBox* m_panelOperation = nullptr;
+    features::ConstructionPlaneFeature::Params m_planeParams;
+    features::HoleFeature::Params m_holeParams;
+    features::PatternFeature::Params m_patternParams;
+    // Further inputs of the open panel, in the order the command adds them.
+    std::vector<QComboBox*> m_panelChoices;
+    std::vector<QDoubleSpinBox*> m_panelLengths;
+    std::vector<QSpinBox*> m_panelCounts;
+    std::vector<std::string> m_choiceIds; // feature ids behind the first choice (hole sketch, pattern source)
+    std::vector<std::string> m_constructionIds; // construction planes shown, by display tag
     std::string m_axisSketchId;     // whose lines m_panelAxis lists
     std::vector<int> m_axisChoices; // per axis entry: a sketch line index, or -1/-2/-3 for X/Y/Z
 

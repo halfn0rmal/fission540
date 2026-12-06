@@ -29,4 +29,26 @@ Shape shell(const Shape& body, const std::vector<Shape>& removedFaces, double th
 // Sweeps faces around an axis by `angle` radians (a full turn at 2 pi or more).
 Shape revolve(const std::vector<Shape>& faces, Point3 axisOrigin, Vec3 axisDirection, double angle);
 
+// Rigid copies of a shape.
+Shape translated(const Shape& shape, const Vec3& by);
+Shape rotated(const Shape& shape, Point3 axisOrigin, Vec3 axisDirection, double angle);
+
+// The solid a drilled hole removes: down `direction` from `top`. `depth` is to the end of
+// the full diameter; a positive `tipAngle` (degrees, 118 for a drill) adds a cone below.
+// Counterbore: a wider (`boreDiameter`) shallower (`boreDepth`) start; countersink: a cone
+// from `sinkDiameter` at the top narrowing at `sinkAngle` degrees.
+struct HoleSpec {
+    double diameter = 5.0;
+    double depth = 10.0;
+    double tipAngle = 118.0;
+    double boreDiameter = 0.0; // > diameter for a counterbore
+    double boreDepth = 0.0;
+    double sinkDiameter = 0.0; // > diameter for a countersink
+    double sinkAngle = 90.0;
+};
+Shape holeTool(Point3 top, Vec3 direction, const HoleSpec& spec);
+
+// Fuses solids into one shape (a compound of the pieces if they do not touch).
+Shape fuseAll(const std::vector<Shape>& shapes);
+
 } // namespace fission::kernel

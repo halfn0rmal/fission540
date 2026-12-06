@@ -6,6 +6,7 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QVBoxLayout>
 
 namespace fission::ui {
@@ -91,6 +92,22 @@ QComboBox* FeaturePanel::addChoice(const QString& label, const QStringList& item
     connect(box, &QComboBox::currentIndexChanged, this, &FeaturePanel::changed);
     addRow(label, box);
     return box;
+}
+
+QSpinBox* FeaturePanel::addCount(const QString& label, int value, int minimum, int maximum) {
+    auto* box = new QSpinBox();
+    box->setRange(minimum, maximum);
+    box->setValue(value);
+    box->setKeyboardTracking(false);
+    box->setMinimumWidth(120);
+    connect(box, &QSpinBox::valueChanged, this, &FeaturePanel::changed);
+    addRow(label, box);
+    return box;
+}
+
+void FeaturePanel::setRowVisible(QWidget* field, bool visible) {
+    m_form->setRowVisible(field, visible);
+    adjustSize();
 }
 
 void FeaturePanel::setMessage(const QString& message) {

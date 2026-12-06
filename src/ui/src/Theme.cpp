@@ -389,6 +389,55 @@ const QHash<QString, Draw>& drawings() {
             p.drawArc(QRectF(4, 21, 24, 9), 200 * 16, 140 * 16);
             arrowHead(p, {27.5, 24.5}, {25, 28.5}, 5, kBlue);
         };
+        d["plane"] = [](QPainter& p) {
+            // Two parallel planes in perspective, the upper one offset by an arrow.
+            const QPolygonF lower{{3, 25}, {12, 19}, {29, 19}, {20, 25}};
+            const QPolygonF upper{{3, 12}, {12, 6}, {29, 6}, {20, 12}};
+            p.setPen(pen(kInk, 1.2));
+            p.setBrush(kFace);
+            p.drawPolygon(lower);
+            p.setBrush(QColor(245, 190, 110));
+            p.drawPolygon(upper);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.8));
+            p.drawLine(QPointF(16, 21), QPointF(16, 13));
+            arrowHead(p, {16, 9.5}, {16, 14}, 4.5, kBlue);
+        };
+        d["hole"] = [](QPainter& p) {
+            block(p, {16, 29}, 22, 10, kFace);
+            // The hole on the top face, and its axis going down.
+            p.setPen(pen(kInk, 1.3));
+            p.setBrush(QColor(120, 128, 138));
+            p.drawEllipse(QRectF(11, 10.5, 10, 5.6));
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.4, Qt::DashLine));
+            p.drawLine(QPointF(16, 2), QPointF(16, 11));
+            arrowHead(p, {16, 12}, {16, 7}, 4, kBlue);
+        };
+        d["rectPattern"] = [](QPainter& p) {
+            for (int i = 0; i < 3; ++i) {
+                for (int j = 0; j < 3; ++j) {
+                    const QRectF r(4 + i * 9.0, 4 + j * 9.0, 6, 6);
+                    p.setPen(pen(i == 0 && j == 0 ? kBlue : kInk, 1.3));
+                    p.setBrush(i == 0 && j == 0 ? kLightBlue : kFace);
+                    p.drawRect(r);
+                }
+            }
+            p.setBrush(Qt::NoBrush);
+        };
+        d["circPattern"] = [](QPainter& p) {
+            p.setPen(pen(kOrange, 1.0, Qt::DashLine));
+            p.drawEllipse(QPointF(16, 16), 10, 10);
+            for (int i = 0; i < 6; ++i) {
+                const double t = i * std::numbers::pi / 3.0 - std::numbers::pi / 2.0;
+                const QPointF c(16 + 10 * std::cos(t), 16 + 10 * std::sin(t));
+                p.setPen(pen(i == 0 ? kBlue : kInk, 1.3));
+                p.setBrush(i == 0 ? kLightBlue : kFace);
+                p.drawEllipse(c, 3.2, 3.2);
+            }
+            p.setBrush(Qt::NoBrush);
+            dot(p, {16, 16}, 2.0, kOrange);
+        };
         d["fillet"] = [](QPainter& p) {
             // A block corner rounded off, the round highlighted.
             QPainterPath solid;

@@ -24,6 +24,10 @@ public:
     [[nodiscard]] const sketch::Sketch& sketch() const { return m_sketch; }
     void setSketch(sketch::Sketch sketch) { m_sketch = std::move(sketch); }
 
+    // A construction plane feature the sketch sits on; the sketch follows it when it moves.
+    [[nodiscard]] const std::string& planeFeatureId() const { return m_planeFeatureId; }
+    void setPlaneFeatureId(std::string id) { m_planeFeatureId = std::move(id); }
+
     [[nodiscard]] bool isVisible() const { return m_visible; }
     void setVisible(bool visible) { m_visible = visible; }
 
@@ -40,6 +44,7 @@ protected:
 private:
     kernel::Plane m_plane;
     std::string m_planeName;
+    std::string m_planeFeatureId;
     sketch::Sketch m_sketch;
     bool m_visible = true;
     std::vector<kernel::Profile> m_profiles;

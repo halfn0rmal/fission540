@@ -9,7 +9,7 @@
 namespace fission::features {
 
 RevolveFeature::RevolveFeature(std::string id, std::string name, Params params)
-    : core::Feature(std::move(id), std::move(name)), m_params(std::move(params)) {}
+    : ToolFeature(std::move(id), std::move(name)), m_params(std::move(params)) {}
 
 kernel::Shape RevolveFeature::buildTool(const SketchFeature& sketch, const Params& params) {
     const auto faces = ExtrudeFeature::profileFaces(sketch, params.profiles);
@@ -41,12 +41,12 @@ kernel::Shape RevolveFeature::buildTool(const SketchFeature& sketch, const Param
     return kernel::revolve(faces, origin, dir, params.angle * std::numbers::pi / 180.0);
 }
 
-kernel::Shape RevolveFeature::execute(const kernel::Shape& input, const core::ComputeContext& context) {
+kernel::Shape RevolveFeature::tool(const core::ComputeContext& context) const {
     const auto* sketch = dynamic_cast<const SketchFeature*>(context.earlier(m_params.sketchId));
     if (sketch == nullptr) {
         throw kernel::KernelError("Its sketch is missing, suppressed or later in the timeline");
     }
-    return applyOperation(input, buildTool(*sketch, m_params), m_params.operation);
+    return buildTool(*sketch, m_params);
 }
 
 } // namespace fission::features

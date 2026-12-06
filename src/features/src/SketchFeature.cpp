@@ -1,5 +1,6 @@
 #include "fission/features/SketchFeature.h"
 
+#include "fission/features/ConstructionPlaneFeature.h"
 #include "fission/kernel/Error.h"
 #include "fission/sketch/Solver.h"
 
@@ -51,7 +52,15 @@ std::vector<kernel::PlanarCurve> SketchFeature::profileCurves(const sketch::Sket
     return curves;
 }
 
-kernel::Shape SketchFeature::execute(const kernel::Shape& input, const core::ComputeContext& /*context*/) {
+kernel::Shape SketchFeature::execute(const kernel::Shape& input, const core::ComputeContext& context) {
+    if (!m_planeFeatureId.empty()) {
+        const auto* plane = dynamic_cast<const ConstructionPlaneFeature*>(context.earlier(m_planeFeatureId));
+        if (plane == nullptr) {
+            m_profiles.clear();
+            throw kernel::KernelError("Its construction plane is missing, suppressed or later in the timeline");
+        }
+        m_plane = plane->plane();
+    }
     const bool solved = sketch::solve(m_sketch).converged;
     m_profiles = kernel::buildProfiles(m_plane, profileCurves(m_sketch));
     if (!solved) {

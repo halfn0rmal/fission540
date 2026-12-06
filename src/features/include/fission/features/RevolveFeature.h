@@ -1,8 +1,7 @@
 #pragma once
 
-#include "fission/core/Feature.h"
-#include "fission/features/BodyOperation.h"
 #include "fission/features/ExtrudeFeature.h"
+#include "fission/features/ToolFeature.h"
 
 #include <string>
 #include <vector>
@@ -12,7 +11,7 @@ namespace fission::features {
 class SketchFeature;
 
 // Sweeps sketch profiles around an axis: a line of the same sketch, or an origin axis.
-class RevolveFeature : public core::Feature {
+class RevolveFeature : public ToolFeature {
 public:
     enum class Axis {
         SketchLine, // the sketch's line geometry `axisLine`
@@ -38,8 +37,8 @@ public:
 
     static kernel::Shape buildTool(const SketchFeature& sketch, const Params& params);
 
-protected:
-    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+    [[nodiscard]] kernel::Shape tool(const core::ComputeContext& context) const override;
+    [[nodiscard]] BodyOperation operation() const override { return m_params.operation; }
 
 private:
     Params m_params;

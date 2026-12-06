@@ -1,0 +1,81 @@
+#include "fission/features/PatternFeature.h"
+
+#include "fission/features/ToolFeature.h"
+#include "fission/kernel/Error.h"
+#include "fission/kernel/Modify.h"
+
+#include <cmath>
+#include <numbers>
+
+namespace fission::features {
+namespace {
+
+kernel::Vec3 unit(PatternFeature::Axis axis) {
+    switch (axis) {
+    case PatternFeature::Axis::X:
+        return {1.0, 0.0, 0.0};
+    case PatternFeature::Axis::Y:
+        return {0.0, 1.0, 0.0};
+    case PatternFeature::Axis::Z:
+        return {0.0, 0.0, 1.0};
+    }
+    return {1.0, 0.0, 0.0};
+}
+
+kernel::Vec3 scaled(kernel::Vec3 v, double s) { return {v.x * s, v.y * s, v.z * s}; }
+
+} // namespace
+
+PatternFeature::PatternFeature(std::string id, std::string name, Params params)
+    : core::Feature(std::move(id), std::move(name)), m_params(std::move(params)) {}
+
+kernel::Shape PatternFeature::apply(const kernel::Shape& input, const Params& p, const core::ComputeContext& context) {
+    if (p.features.empty()) {
+        throw kernel::KernelError("No features selected to pattern");
+    }
+    std::vector<const ToolFeature*> sources;
+    for (const std::string& id : p.features) {
+        const auto* f = dynamic_cast<const ToolFeature*>(context.earlier(id));
+        if (f == nullptr) {
+            throw kernel::KernelError("A patterned feature is missing, suppressed or later in the timeline");
+        }
+        sources.push_back(f);
+    }
+    kernel::Shape body = input;
+    for (const ToolFeature* f : sources) {
+        const kernel::Shape tool = f->tool(context);
+        std::vector<kernel::Shape> copies;
+        if (p.kind == Kind::Rectangular) {
+            const int n1 = std::max(1, p.count1);
+            const int n2 = std::max(1, p.count2);
+            for (int i = 0; i < n1; ++i) {
+                for (int j = 0; j < n2; ++j) {
+                    if (i == 0 && j == 0) {
+                        continue; // the original is already there
+                    }
+                    const kernel::Vec3 a = scaled(unit(p.direction1), p.spacing1 * i);
+                    const kernel::Vec3 b = scaled(unit(p.direction2), p.spacing2 * j);
+                    copies.push_back(kernel::translated(tool, {a.x + b.x, a.y + b.y, a.z + b.z}));
+                }
+            }
+        } else {
+            const int n = std::max(1, p.count);
+            const bool full = std::abs(p.angle) >= 360.0 - 1e-9;
+            const double step = (full ? p.angle / n : (n > 1 ? p.angle / (n - 1) : 0.0)) * std::numbers::pi / 180.0;
+            for (int i = 1; i < n; ++i) {
+                copies.push_back(kernel::rotated(tool, {}, unit(p.axis), step * i));
+            }
+        }
+        if (copies.empty()) {
+            continue;
+        }
+        body = applyOperation(body, kernel::fuseAll(copies), f->operation());
+    }
+    return body;
+}
+
+kernel::Shape PatternFeature::execute(const kernel::Shape& input, const core::ComputeContext& context) {
+    return apply(input, m_params, context);
+}
+
+} // namespace fission::features

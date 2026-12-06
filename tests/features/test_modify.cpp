@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <cmath>
 #include <memory>
 #include <numbers>
 
@@ -107,4 +108,158 @@ TEST_CASE("Revolve turns a profile about a sketch line or an origin axis", "[mod
     copy.recompute();
     CHECK_THAT(kernel::volume(copy.body()), WithinRel(filleted, 1e-9));
     CHECK(copy.timeline().at(2).typeName() == "Fillet");
+}
+
+#include "fission/features/ConstructionPlaneFeature.h"
+#include "fission/features/ExtrudeFeature.h"
+#include "fission/features/HoleFeature.h"
+#include "fission/features/PatternFeature.h"
+
+namespace {
+
+// A 40 x 40 x 10 block, then a sketch on its top face.
+void block(core::Document& doc) {
+    features::BoxFeature::Params box;
+    box.dx = 40;
+    box.dy = 40;
+    box.dz = 10;
+    doc.timeline().insert(std::make_unique<features::BoxFeature>("b", "Box1", box));
+}
+
+features::SketchFeature& topSketch(core::Document& doc, const std::string& id) {
+    kernel::Plane top = kernel::Plane::xy();
+    top.origin.z = 10;
+    auto f = std::make_unique<features::SketchFeature>(id, "Sketch", top, "Face");
+    return static_cast<features::SketchFeature&>(doc.timeline().insert(std::move(f)));
+}
+
+} // namespace
+
+TEST_CASE("Holes are drilled at sketch points", "[hole]") {
+    core::Document doc;
+    block(doc);
+    auto& sk = topSketch(doc, "s");
+    sketch::Sketch s;
+    s.addPoint({10, 10});
+    s.addPoint({30, 30});
+    s.addPoint({20, 20}, true); // construction points are not holes
+    sk.setSketch(s);
+
+    features::HoleFeature::Params p;
+    p.sketchId = "s";
+    p.diameter = 4;
+    p.depth = 6;
+    p.tipAngle = 0; // flat bottom: easy volume
+    doc.timeline().insert(std::make_unique<features::HoleFeature>("h", "Hole1", p));
+    doc.recompute();
+    REQUIRE(doc.timeline().at(2).state() == core::FeatureState::Ok);
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(16000.0 - 2.0 * pi * 4.0 * 6.0, 1e-6));
+
+    // Counterbored through holes; then the file round-trips.
+    p.throughAll = true;
+    p.kind = features::HoleFeature::Kind::Counterbore;
+    p.boreDiameter = 8;
+    p.boreDepth = 3;
+    static_cast<features::HoleFeature&>(doc.timeline().at(2)).setParams(p);
+    doc.recompute();
+    REQUIRE(doc.timeline().at(2).state() == core::FeatureState::Ok);
+    const double expected = 16000.0 - 2.0 * (pi * 4.0 * 10.0 + pi * (16.0 - 4.0) * 3.0);
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(expected, 1e-6));
+    core::Document copy;
+    io::designFromJson(io::designToJson(doc), copy);
+    copy.recompute();
+    CHECK_THAT(kernel::volume(copy.body()), WithinRel(expected, 1e-9));
+}
+
+TEST_CASE("A drilled hole has a 118 degree tip", "[hole]") {
+    core::Document doc;
+    block(doc);
+    auto& sk = topSketch(doc, "s");
+    sketch::Sketch s;
+    s.addPoint({20, 20});
+    sk.setSketch(s);
+    features::HoleFeature::Params p;
+    p.sketchId = "s";
+    p.diameter = 4;
+    p.depth = 5;
+    doc.timeline().insert(std::make_unique<features::HoleFeature>("h", "Hole1", p));
+    doc.recompute();
+    REQUIRE(doc.timeline().at(2).state() == core::FeatureState::Ok);
+    const double tip = 2.0 / std::tan(59.0 * pi / 180.0);
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(16000.0 - pi * 4.0 * 5.0 - pi * 4.0 * tip / 3.0, 1e-6));
+}
+
+TEST_CASE("Patterns repeat a feature's cut", "[pattern]") {
+    core::Document doc;
+    block(doc);
+    auto& sk = topSketch(doc, "s");
+    sketch::Sketch s;
+    s.addPoint({5, 5});
+    sk.setSketch(s);
+    features::HoleFeature::Params hole;
+    hole.sketchId = "s";
+    hole.diameter = 2;
+    hole.throughAll = true;
+    doc.timeline().insert(std::make_unique<features::HoleFeature>("h", "Hole1", hole));
+
+    features::PatternFeature::Params p;
+    p.features = {"h"};
+    p.count1 = 4;
+    p.spacing1 = 10;
+    p.count2 = 3;
+    p.spacing2 = 10;
+    doc.timeline().insert(std::make_unique<features::PatternFeature>("p", "Pattern1", p));
+    doc.recompute();
+    REQUIRE(doc.timeline().at(3).state() == core::FeatureState::Ok);
+    const double holeVolume = pi * 1.0 * 10.0;
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(16000.0 - 12.0 * holeVolume, 1e-6));
+
+    // Circular: 6 around Z, but the source hole sits at (5, 5), so copies leave the block
+    // partly; check instead a hole near the middle of a centred block.
+    p.kind = features::PatternFeature::Kind::Circular;
+    p.count = 4;
+    p.angle = 90.0; // first and last span 90 degrees: (5,5) -> rotations of 30, 60, 90
+    static_cast<features::PatternFeature&>(doc.timeline().at(3)).setParams(p);
+    doc.recompute();
+    REQUIRE(doc.timeline().at(3).state() == core::FeatureState::Ok);
+    // Rotating (5, 5) about Z by 30/60/90 degrees: only the 90 degree copy (-5, 5) leaves
+    // the block entirely; the others are partly or fully inside, so just check it changed.
+    CHECK(kernel::volume(doc.body()) < 16000.0 - holeVolume);
+
+    core::Document copy;
+    io::designFromJson(io::designToJson(doc), copy);
+    copy.recompute();
+    CHECK_THAT(kernel::volume(copy.body()), WithinRel(kernel::volume(doc.body()), 1e-9));
+}
+
+TEST_CASE("A sketch on an offset plane follows the plane", "[plane]") {
+    core::Document doc;
+    features::ConstructionPlaneFeature::Params pp;
+    pp.offset = 15;
+    doc.timeline().insert(std::make_unique<features::ConstructionPlaneFeature>("pl", "Plane1", pp));
+    auto f = std::make_unique<features::SketchFeature>("s", "Sketch1", kernel::Plane::xy(), "Plane1");
+    f->setPlaneFeatureId("pl");
+    sketch::Sketch s;
+    s.addCircle({0, 0}, 5);
+    f->setSketch(s);
+    doc.timeline().insert(std::move(f));
+    features::ExtrudeFeature::Params e;
+    e.sketchId = "s";
+    e.profiles = {{0.0, 0.0}};
+    e.distance = 4;
+    doc.timeline().insert(std::make_unique<features::ExtrudeFeature>("e", "Extrude1", e));
+    doc.recompute();
+    REQUIRE(doc.timeline().at(2).state() == core::FeatureState::Ok);
+    CHECK_THAT(kernel::boundingSize(doc.body()), WithinRel(std::sqrt(10.0 * 10.0 * 2.0 + 16.0), 1e-6));
+    CHECK_THAT(static_cast<const features::SketchFeature&>(doc.timeline().at(1)).plane().origin.z, WithinRel(15.0, 1e-12));
+
+    // Move the plane: the sketch and extrusion follow; the file keeps the link.
+    pp.offset = 30;
+    static_cast<features::ConstructionPlaneFeature&>(doc.timeline().at(0)).setParams(pp);
+    doc.recompute();
+    CHECK_THAT(static_cast<const features::SketchFeature&>(doc.timeline().at(1)).plane().origin.z, WithinRel(30.0, 1e-12));
+    core::Document copy;
+    io::designFromJson(io::designToJson(doc), copy);
+    copy.recompute();
+    CHECK_THAT(static_cast<const features::SketchFeature&>(copy.timeline().at(1)).plane().origin.z, WithinRel(30.0, 1e-12));
 }

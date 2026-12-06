@@ -5,6 +5,11 @@
 #include "fission/kernel/occt/Native.h"
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Trsf.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -243,6 +248,76 @@ Shape revolve(const std::vector<Shape>& faces, Point3 axisOrigin, Vec3 axisDirec
         return unifyFaces(occt::wrap(fuse.Shape()));
     } catch (const Standard_Failure& e) {
         throw KernelError(std::string("The revolve failed: ") + e.GetMessageString());
+    }
+}
+
+Shape translated(const Shape& shape, const Vec3& by) {
+    gp_Trsf t;
+    t.SetTranslation(gp_Vec(by.x, by.y, by.z));
+    return occt::wrap(BRepBuilderAPI_Transform(occt::native(shape), t, true).Shape());
+}
+
+Shape rotated(const Shape& shape, Point3 axisOrigin, Vec3 axisDirection, double angle) {
+    gp_Trsf t;
+    t.SetRotation(gp_Ax1(toPnt(axisOrigin), gp_Dir(axisDirection.x, axisDirection.y, axisDirection.z)), angle);
+    return occt::wrap(BRepBuilderAPI_Transform(occt::native(shape), t, true).Shape());
+}
+
+Shape fuseAll(const std::vector<Shape>& shapes) {
+    if (shapes.empty()) {
+        return {};
+    }
+    if (shapes.size() == 1) {
+        return shapes.front();
+    }
+    TopTools_ListOfShape args;
+    args.Append(occt::native(shapes.front()));
+    TopTools_ListOfShape tools;
+    for (std::size_t i = 1; i < shapes.size(); ++i) {
+        tools.Append(occt::native(shapes[i]));
+    }
+    BRepAlgoAPI_Fuse fuse;
+    fuse.SetArguments(args);
+    fuse.SetTools(tools);
+    fuse.Build();
+    if (!fuse.IsDone() || fuse.HasErrors()) {
+        throw KernelError("Could not merge the pieces");
+    }
+    return unifyFaces(occt::wrap(fuse.Shape()));
+}
+
+Shape holeTool(Point3 top, Vec3 direction, const HoleSpec& spec) {
+    if (!(spec.diameter > 0.0) || !(spec.depth > 0.0)) {
+        throw KernelError("The hole needs a diameter and a depth");
+    }
+    try {
+        const gp_Dir down(direction.x, direction.y, direction.z);
+        const gp_Vec step(down);
+        // Start a hair above the face so the cut never leaves a skin on coplanar faces.
+        const double lead = 1e-3;
+        const gp_Pnt start = toPnt(top).Translated(-step * lead);
+        std::vector<Shape> pieces;
+        const double r = spec.diameter / 2.0;
+        pieces.push_back(occt::wrap(BRepPrimAPI_MakeCylinder(gp_Ax2(start, down), r, spec.depth + lead).Shape()));
+        if (spec.tipAngle > 0.0 && spec.tipAngle < 180.0) {
+            const double tip = r / std::tan(spec.tipAngle * std::numbers::pi / 360.0);
+            const gp_Pnt bottom = toPnt(top).Translated(step * spec.depth);
+            pieces.push_back(occt::wrap(BRepPrimAPI_MakeCone(gp_Ax2(bottom, down), r, 0.0, tip).Shape()));
+        }
+        if (spec.boreDiameter > spec.diameter && spec.boreDepth > 0.0) {
+            pieces.push_back(occt::wrap(
+                BRepPrimAPI_MakeCylinder(gp_Ax2(start, down), spec.boreDiameter / 2.0, spec.boreDepth + lead).Shape()));
+        }
+        if (spec.sinkDiameter > spec.diameter && spec.sinkAngle > 0.0 && spec.sinkAngle < 180.0) {
+            const double R = spec.sinkDiameter / 2.0;
+            const double h = (R - r) / std::tan(spec.sinkAngle * std::numbers::pi / 360.0);
+            // A short cylinder above the face, then the cone down to the hole's diameter.
+            pieces.push_back(occt::wrap(BRepPrimAPI_MakeCylinder(gp_Ax2(start, down), R, lead).Shape()));
+            pieces.push_back(occt::wrap(BRepPrimAPI_MakeCone(gp_Ax2(toPnt(top), down), R, r, h).Shape()));
+        }
+        return fuseAll(pieces);
+    } catch (const Standard_Failure& e) {
+        throw KernelError(std::string("The hole could not be made: ") + e.GetMessageString());
     }
 }
 

@@ -1,7 +1,6 @@
 #pragma once
 
-#include "fission/core/Feature.h"
-#include "fission/features/BodyOperation.h"
+#include "fission/features/ToolFeature.h"
 
 #include <string>
 #include <vector>
@@ -11,7 +10,7 @@ namespace fission::features {
 class SketchFeature;
 
 // Sweeps sketch profiles along the sketch plane's normal.
-class ExtrudeFeature : public core::Feature {
+class ExtrudeFeature : public ToolFeature {
 public:
     enum class Extent {
         OneSide,   // 0 .. distance (negative goes the other way)
@@ -48,8 +47,8 @@ public:
     // The faces of the referenced profiles (each once); throws if one no longer exists.
     static std::vector<kernel::Shape> profileFaces(const SketchFeature& sketch, const std::vector<ProfileRef>& refs);
 
-protected:
-    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+    [[nodiscard]] kernel::Shape tool(const core::ComputeContext& context) const override;
+    [[nodiscard]] BodyOperation operation() const override { return m_params.operation; }
 
 private:
     Params m_params;

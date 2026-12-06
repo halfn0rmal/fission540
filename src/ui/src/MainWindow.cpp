@@ -24,6 +24,7 @@
 #include <QCursor>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
+#include <QSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -47,7 +48,10 @@
 
 namespace fission::ui {
 
+using features::ConstructionPlaneFeature;
 using features::DressUpFeature;
+using features::HoleFeature;
+using features::PatternFeature;
 using features::ExtrudeFeature;
 using features::RevolveFeature;
 using features::SketchFeature;
@@ -391,6 +395,21 @@ void MainWindow::createActions() {
     connect(revolve, &QAction::triggered, this, [this] { startRevolve(); });
     m_modelActions.push_back(revolve);
 
+    QAction* hole = createMenu->addAction(icon("hole"), tr("&Hole"));
+    hole->setShortcut(QKeySequence(Qt::Key_H));
+    hole->setToolTip(tr("Holes at the points of a sketch (H)"));
+    connect(hole, &QAction::triggered, this, [this] { startHole(); });
+    auto* patternMenu = createMenu->addMenu(icon("rectPattern"), tr("&Pattern"));
+    QAction* rectPattern = patternMenu->addAction(icon("rectPattern"), tr("Rectangular Pattern"));
+    rectPattern->setToolTip(tr("Repeat a feature in rows and columns"));
+    connect(rectPattern, &QAction::triggered, this, [this] { startPattern(PatternFeature::Kind::Rectangular); });
+    QAction* circPattern = patternMenu->addAction(icon("circPattern"), tr("Circular Pattern"));
+    circPattern->setToolTip(tr("Repeat a feature around an axis"));
+    connect(circPattern, &QAction::triggered, this, [this] { startPattern(PatternFeature::Kind::Circular); });
+    for (QAction* a : {hole, rectPattern, circPattern, patternMenu->menuAction()}) {
+        m_modelActions.push_back(a);
+    }
+
     createMenu->addSeparator();
     QAction* box = createMenu->addAction(tr("Box"));
     connect(box, &QAction::triggered, this, &MainWindow::addBox);
@@ -412,6 +431,12 @@ void MainWindow::createActions() {
         m_modelActions.push_back(a);
     }
 
+    auto* constructMenu = menuBar()->addMenu(tr("C&onstruct"));
+    QAction* offsetPlane = constructMenu->addAction(icon("plane"), tr("Offset &Plane"));
+    offsetPlane->setToolTip(tr("A plane parallel to an origin plane or a flat face"));
+    connect(offsetPlane, &QAction::triggered, this, [this] { startOffsetPlane(); });
+    m_modelActions.push_back(offsetPlane);
+
     m_sketchPlaneAction = sketchButton;
     m_extrudeAction = extrude;
     m_boxAction = box;
@@ -419,7 +444,10 @@ void MainWindow::createActions() {
     m_filletAction = fillet;
     m_chamferAction = chamfer;
     m_shellAction = shell;
-    for (QAction* a : {sketchButton, extrude, revolve, box, fillet, chamfer, shell}) {
+    m_holeAction = hole;
+    m_planeAction = offsetPlane;
+    for (QAction* a : {sketchButton, extrude, revolve, box, fillet, chamfer, shell, hole, rectPattern, circPattern,
+                       offsetPlane}) {
         connect(a, &QAction::triggered, this, [this, a] { m_lastModelCommand = a; });
     }
 
@@ -435,9 +463,11 @@ void MainWindow::createActions() {
 
     // The SOLID ribbon.
     Ribbon ribbon(toolbar, {tr("SOLID")}, 0);
-    ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, box},
-                 {sketchMenu->menuAction(), nullptr, extrude, revolve, nullptr, box});
+    ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, hole, rectPattern},
+                 {sketchMenu->menuAction(), nullptr, extrude, revolve, nullptr, hole, nullptr, rectPattern, circPattern,
+                  nullptr, box});
     ribbon.group(tr("MODIFY"), {fillet, chamfer, shell}, {fillet, chamfer, nullptr, shell});
+    ribbon.group(tr("CONSTRUCT"), {offsetPlane}, {offsetPlane});
     ribbon.group(tr("INSERT"), {importAction}, {importAction});
     ribbon.group(tr("INSPECT"), {fit, home}, {fit, home});
     ribbon.finish();
@@ -751,12 +781,15 @@ void MainWindow::importFile() {
     m_viewport->fitAll();
 }
 
-void MainWindow::createSketch(const kernel::Plane& plane, const std::string& planeName) {
+void MainWindow::createSketch(const kernel::Plane& plane, const std::string& planeName,
+                              const std::string& planeFeatureId) {
     if (busy()) {
         return;
     }
     const std::string id = m_document.nextFeatureId();
-    m_document.timeline().insert(std::make_unique<SketchFeature>(id, uniqueName("Sketch"), plane, planeName));
+    auto sketch = std::make_unique<SketchFeature>(id, uniqueName("Sketch"), plane, planeName);
+    sketch->setPlaneFeatureId(planeFeatureId);
+    m_document.timeline().insert(std::move(sketch));
     editSketch(id);
 }
 
@@ -765,6 +798,12 @@ void MainWindow::pickSketchPlane() {
         return;
     }
     m_pickingPlane = true;
+    showPlaneChoices();
+    refreshSketchDisplay(); // construction planes become pickable
+    statusBar()->showMessage(tr("Create Sketch: click an origin plane, a construction plane or a flat face (Esc to cancel)"));
+}
+
+void MainWindow::showPlaneChoices() {
     const double size = std::max(30.0, kernel::boundingSize(m_document.body()) * 0.6);
     std::vector<viewer::DisplayItem> planes;
     const kernel::Plane origin[] = {kernel::Plane::xy(), kernel::Plane::xz(), kernel::Plane::yz()};
@@ -781,7 +820,6 @@ void MainWindow::pickSketchPlane() {
     }
     m_viewport->setLayer("planes", planes);
     m_viewport->setBody(m_document.body(), true);
-    statusBar()->showMessage(tr("Create Sketch: click an origin plane or a flat face (Esc to cancel)"));
 }
 
 QAction* MainWindow::sketchAction(const QString& text) const {
@@ -881,6 +919,8 @@ void MainWindow::showMarkingMenu(QPoint globalPos) {
         menu->addItem(MarkingMenu::fromAction(m_sketchPlaneAction));
         menu->addItem(MarkingMenu::fromAction(m_extrudeAction, tr("Extrude")));
         menu->addItem(MarkingMenu::fromAction(m_revolveAction));
+        menu->addItem(MarkingMenu::fromAction(m_holeAction));
+        menu->addItem(MarkingMenu::fromAction(m_planeAction));
         menu->addItem(MarkingMenu::fromAction(m_boxAction));
         menu->addSeparator();
         menu->addItem(MarkingMenu::fromAction(m_filletAction));
@@ -897,6 +937,7 @@ void MainWindow::endPlanePick() {
     m_pickingPlane = false;
     m_viewport->clearLayer("planes");
     m_viewport->setBody(m_document.body());
+    refreshSketchDisplay();
 }
 
 void MainWindow::editSketch(const std::string& featureId) {
@@ -1097,6 +1138,42 @@ namespace {
 
 const QColor kPickHighlight(255, 115, 0);
 
+// What earlier features a preview may refer to: those before the marker that computed.
+class TimelineContext : public core::ComputeContext {
+public:
+    explicit TimelineContext(const core::Timeline& timeline) : m_timeline(timeline) {}
+    [[nodiscard]] const core::Feature* earlier(const std::string& id) const override {
+        for (std::size_t i = 0; i < m_timeline.marker() && i < m_timeline.size(); ++i) {
+            const core::Feature& f = m_timeline.at(i);
+            if (f.id() == id) {
+                return f.isSuppressed() || f.state() != core::FeatureState::Ok ? nullptr : &f;
+            }
+        }
+        return nullptr;
+    }
+
+private:
+    const core::Timeline& m_timeline;
+};
+
+const char* const kAxisNames[] = {"X axis", "Y axis", "Z axis"};
+
+// Rolls the timeline back to just before an edited feature (or leaves it for a new one).
+// Returns the feature being edited, or null.
+template <typename F>
+F* beginEdit(core::Timeline& timeline, const std::string& id, std::size_t& markerBefore) {
+    markerBefore = timeline.marker();
+    if (id.empty()) {
+        return nullptr;
+    }
+    auto* feature = dynamic_cast<F*>(timeline.find(id));
+    if (feature != nullptr) {
+        timeline.setMarker(static_cast<std::size_t>(timeline.indexOf(*feature)));
+    }
+    return feature;
+}
+
+
 QString dressUpTitle(DressUpFeature::Kind kind) {
     switch (kind) {
     case DressUpFeature::Kind::Fillet:
@@ -1293,6 +1370,47 @@ void MainWindow::readCommandPanel() {
         m_dressParams.size = m_panelSize->value();
         return;
     }
+    if (m_command == Command::Plane) {
+        m_planeParams.offset = m_panelSize->value();
+        return;
+    }
+    if (m_command == Command::Hole) {
+        HoleFeature::Params& p = m_holeParams;
+        const int sketch = m_panelChoices[0]->currentIndex();
+        p.sketchId = sketch >= 0 && sketch < static_cast<int>(m_choiceIds.size()) ? m_choiceIds[static_cast<std::size_t>(sketch)]
+                                                                                : std::string();
+        p.kind = static_cast<HoleFeature::Kind>(m_panelChoices[1]->currentIndex());
+        p.throughAll = m_panelChoices[2]->currentIndex() == 1;
+        p.diameter = m_panelLengths[0]->value();
+        p.depth = m_panelLengths[1]->value();
+        p.tipAngle = m_panelLengths[2]->value();
+        p.boreDiameter = m_panelLengths[3]->value();
+        p.boreDepth = m_panelLengths[4]->value();
+        p.sinkDiameter = m_panelLengths[5]->value();
+        p.sinkAngle = m_panelLengths[6]->value();
+        return;
+    }
+    if (m_command == Command::Pattern) {
+        PatternFeature::Params& p = m_patternParams;
+        const int source = m_panelChoices[0]->currentIndex();
+        p.features.clear();
+        if (source >= 0 && source < static_cast<int>(m_choiceIds.size())) {
+            p.features.push_back(m_choiceIds[static_cast<std::size_t>(source)]);
+        }
+        if (p.kind == PatternFeature::Kind::Circular) {
+            p.axis = static_cast<PatternFeature::Axis>(m_panelChoices[1]->currentIndex());
+            p.count = m_panelCounts[0]->value();
+            p.angle = m_panelLengths[0]->value();
+        } else {
+            p.direction1 = static_cast<PatternFeature::Axis>(m_panelChoices[1]->currentIndex());
+            p.count1 = m_panelCounts[0]->value();
+            p.spacing1 = m_panelLengths[0]->value();
+            p.direction2 = static_cast<PatternFeature::Axis>(m_panelChoices[2]->currentIndex());
+            p.count2 = m_panelCounts[1]->value();
+            p.spacing2 = m_panelLengths[1]->value();
+        }
+        return;
+    }
     m_revolveParams.sketchId = m_extrudeParams.sketchId;
     m_revolveParams.profiles = m_extrudeParams.profiles;
     m_revolveParams.angle = m_panelSize->value();
@@ -1315,6 +1433,56 @@ void MainWindow::updateCommandPreview() {
         return;
     }
     readCommandPanel();
+    if (m_command == Command::Plane) {
+        m_panelSelection->setText(QString::fromStdString(m_planeParams.baseName));
+        viewer::DisplayItem item;
+        const double size = std::max(20.0, kernel::boundingSize(m_document.body()) * 0.45);
+        item.shape = kernel::makePlaneSquare(ConstructionPlaneFeature::offsetPlane(m_planeParams.base, m_planeParams.offset), size);
+        item.style.shaded = true;
+        item.style.transparency = 0.5;
+        item.style.color = QColor(245, 150, 40);
+        item.style.onTop = false;
+        m_viewport->setLayer("preview", {item});
+        return;
+    }
+    if (m_command == Command::Hole) {
+        const bool counterbore = m_holeParams.kind == HoleFeature::Kind::Counterbore;
+        const bool countersink = m_holeParams.kind == HoleFeature::Kind::Countersink;
+        m_panel->setRowVisible(m_panelLengths[1], !m_holeParams.throughAll);
+        m_panel->setRowVisible(m_panelLengths[2], !m_holeParams.throughAll);
+        m_panel->setRowVisible(m_panelLengths[3], counterbore);
+        m_panel->setRowVisible(m_panelLengths[4], counterbore);
+        m_panel->setRowVisible(m_panelLengths[5], countersink);
+        m_panel->setRowVisible(m_panelLengths[6], countersink);
+        const auto* sketch = dynamic_cast<const SketchFeature*>(m_document.timeline().find(m_holeParams.sketchId));
+        try {
+            if (sketch == nullptr) {
+                throw std::runtime_error("No sketch chosen");
+            }
+            viewer::DisplayItem item;
+            item.shape = HoleFeature::buildTool(*sketch, m_holeParams);
+            item.style.shaded = true;
+            item.style.transparency = 0.4;
+            item.style.color = QColor(220, 60, 60);
+            m_viewport->setLayer("preview", {item});
+            m_panel->setMessage({});
+        } catch (const std::exception& e) {
+            m_viewport->clearLayer("preview");
+            m_panel->setMessage(QString::fromUtf8(e.what()));
+        }
+        return;
+    }
+    if (m_command == Command::Pattern) {
+        try {
+            const TimelineContext context(m_document.timeline());
+            m_viewport->setBody(PatternFeature::apply(m_commandInput, m_patternParams, context));
+            m_panel->setMessage({});
+        } catch (const std::exception& e) {
+            m_viewport->setBody(m_commandInput);
+            m_panel->setMessage(QString::fromUtf8(e.what()));
+        }
+        return;
+    }
     if (m_command == Command::Revolve) {
         const auto count = static_cast<int>(m_revolveParams.profiles.size());
         m_panelSelection->setText(count == 0 ? tr("Click profiles in the view") : tr("%n selected", nullptr, count));
@@ -1443,39 +1611,84 @@ void MainWindow::finishCommand(bool accepted) {
     m_panelSize = nullptr;
     m_panelAxis = nullptr;
     m_panelOperation = nullptr;
+    m_panelChoices.clear();
+    m_panelLengths.clear();
+    m_panelCounts.clear();
     m_viewport->clearLayer("preview");
     m_viewport->clearLayer("picked");
+    m_viewport->clearLayer("planes");
     for (QAction* a : m_modelActions) {
         a->setEnabled(true);
     }
 
     auto& timeline = m_document.timeline();
-    const bool revolve = command == Command::Revolve;
     const bool shell = m_dressParams.kind == DressUpFeature::Kind::Shell;
-    if (accepted && revolve && m_revolveParams.profiles.empty()) {
-        statusBar()->showMessage(tr("Revolve cancelled: no profiles were selected"), 6000);
-        accepted = false;
-    } else if (accepted && !revolve && !shell && m_dressParams.refs.empty()) {
-        statusBar()->showMessage(tr("%1 cancelled: no edges were selected").arg(dressUpTitle(m_dressParams.kind)), 6000);
+    QString problem;
+    switch (command) {
+    case Command::Revolve:
+        problem = m_revolveParams.profiles.empty() ? tr("Revolve cancelled: no profiles were selected") : QString();
+        break;
+    case Command::DressUp:
+        problem = !shell && m_dressParams.refs.empty()
+                      ? tr("%1 cancelled: no edges were selected").arg(dressUpTitle(m_dressParams.kind))
+                      : QString();
+        break;
+    case Command::Hole:
+        problem = m_holeParams.sketchId.empty() ? tr("Hole cancelled: no sketch with points") : QString();
+        break;
+    case Command::Pattern:
+        problem = m_patternParams.features.empty() ? tr("Pattern cancelled: nothing to pattern") : QString();
+        break;
+    default:
+        break;
+    }
+    if (accepted && !problem.isEmpty()) {
+        statusBar()->showMessage(problem, 6000);
         accepted = false;
     }
     if (accepted && m_commandFeatureId.empty()) {
-        if (revolve) {
-            timeline.insert(std::make_unique<RevolveFeature>(m_document.nextFeatureId(), uniqueName("Revolve"),
-                                                             m_revolveParams));
+        const std::string id = m_document.nextFeatureId();
+        switch (command) {
+        case Command::Revolve:
+            timeline.insert(std::make_unique<RevolveFeature>(id, uniqueName("Revolve"), m_revolveParams));
             if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(m_revolveParams.sketchId))) {
                 sketch->setVisible(false);
             }
-        } else {
-            const std::string type = dressUpTitle(m_dressParams.kind).toStdString();
-            timeline.insert(std::make_unique<DressUpFeature>(m_document.nextFeatureId(), uniqueName(type), m_dressParams));
+            break;
+        case Command::DressUp:
+            timeline.insert(std::make_unique<DressUpFeature>(
+                id, uniqueName(dressUpTitle(m_dressParams.kind).toStdString()), m_dressParams));
+            break;
+        case Command::Plane:
+            timeline.insert(std::make_unique<ConstructionPlaneFeature>(id, uniqueName("Plane"), m_planeParams));
+            break;
+        case Command::Hole:
+            timeline.insert(std::make_unique<HoleFeature>(id, uniqueName("Hole"), m_holeParams));
+            if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(m_holeParams.sketchId))) {
+                sketch->setVisible(false);
+            }
+            break;
+        case Command::Pattern:
+            timeline.insert(std::make_unique<PatternFeature>(
+                id, uniqueName(m_patternParams.kind == PatternFeature::Kind::Circular ? "CircularPattern" : "RectangularPattern"),
+                m_patternParams));
+            break;
+        case Command::None:
+            break;
         }
     } else if (!m_commandFeatureId.empty()) {
         if (accepted) {
-            if (auto* r = dynamic_cast<RevolveFeature*>(timeline.find(m_commandFeatureId))) {
+            core::Feature* f = timeline.find(m_commandFeatureId);
+            if (auto* r = dynamic_cast<RevolveFeature*>(f)) {
                 r->setParams(m_revolveParams);
-            } else if (auto* d = dynamic_cast<DressUpFeature*>(timeline.find(m_commandFeatureId))) {
+            } else if (auto* d = dynamic_cast<DressUpFeature*>(f)) {
                 d->setParams(m_dressParams);
+            } else if (auto* pl = dynamic_cast<ConstructionPlaneFeature*>(f)) {
+                pl->setParams(m_planeParams);
+            } else if (auto* h = dynamic_cast<HoleFeature*>(f)) {
+                h->setParams(m_holeParams);
+            } else if (auto* pt = dynamic_cast<PatternFeature*>(f)) {
+                pt->setParams(m_patternParams);
             }
         }
         timeline.setMarker(m_markerBeforeEdit);
@@ -1484,7 +1697,166 @@ void MainWindow::finishCommand(bool accepted) {
     m_commandInput = {};
     m_extrudeParams = {};
     m_axisSketchId.clear();
+    m_choiceIds.clear();
     recompute();
+}
+
+void MainWindow::openCommandPanel() {
+    connect(m_panel, &FeaturePanel::changed, this, &MainWindow::updateCommandPreview);
+    connect(m_panel, &QDialog::accepted, this, [this] { finishCommand(true); });
+    connect(m_panel, &QDialog::rejected, this, [this] { finishCommand(false); });
+    m_panel->showBeside(QRect(mapToGlobal(m_viewport->geometry().topLeft()), m_viewport->size()));
+    for (QAction* a : m_modelActions) {
+        a->setEnabled(false);
+    }
+    refreshSketchDisplay();
+    updateCommandPreview();
+}
+
+void MainWindow::startOffsetPlane(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<ConstructionPlaneFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_planeParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_planeParams = {};
+    }
+    m_command = Command::Plane;
+    m_panel = new FeaturePanel(this, tr("Offset Plane"));
+    m_panelSelection = m_panel->addSelection(tr("Plane"));
+    m_panelSize = m_panel->addLength(tr("Distance"), m_planeParams.offset);
+    showPlaneChoices();
+    openCommandPanel();
+    statusBar()->showMessage(tr("Offset Plane: click an origin plane, construction plane or flat face, then set the distance"));
+}
+
+void MainWindow::startHole(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<HoleFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_holeParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_holeParams = {};
+    }
+    // Sketches that have points to drill at, latest first.
+    m_choiceIds.clear();
+    QStringList names;
+    for (std::size_t i = timeline.marker(); i-- > 0;) {
+        const auto* sketch = dynamic_cast<const SketchFeature*>(&timeline.at(i));
+        if (sketch != nullptr && !sketch->isSuppressed() && HoleFeature::pointCount(*sketch) > 0) {
+            m_choiceIds.push_back(sketch->id());
+            names << tr("%1 (%n point(s))", nullptr, HoleFeature::pointCount(*sketch))
+                         .arg(QString::fromStdString(sketch->name()));
+        }
+    }
+    if (m_choiceIds.empty()) {
+        if (!m_commandFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(tr("Hole: first sketch points where the holes go (Point tool), then Finish Sketch"), 8000);
+        return;
+    }
+    int current = 0;
+    for (std::size_t i = 0; i < m_choiceIds.size(); ++i) {
+        if (m_choiceIds[i] == m_holeParams.sketchId) {
+            current = static_cast<int>(i);
+        }
+    }
+    m_command = Command::Hole;
+    m_panel = new FeaturePanel(this, tr("Hole"));
+    const HoleFeature::Params& p = m_holeParams;
+    m_panelChoices = {
+        m_panel->addChoice(tr("Positions"), names, current),
+        m_panel->addChoice(tr("Hole type"), {tr("Simple"), tr("Counterbore"), tr("Countersink")}, static_cast<int>(p.kind)),
+        m_panel->addChoice(tr("Extent"), {tr("Distance"), tr("All")}, p.throughAll ? 1 : 0),
+    };
+    m_panelLengths = {
+        m_panel->addLength(tr("Diameter"), p.diameter, 0.01),
+        m_panel->addLength(tr("Depth"), p.depth, 0.01),
+        m_panel->addAngle(tr("Drill point"), p.tipAngle),
+        m_panel->addLength(tr("Counterbore diameter"), p.boreDiameter, 0.01),
+        m_panel->addLength(tr("Counterbore depth"), p.boreDepth, 0.01),
+        m_panel->addLength(tr("Countersink diameter"), p.sinkDiameter, 0.01),
+        m_panel->addAngle(tr("Countersink angle"), p.sinkAngle),
+    };
+    openCommandPanel();
+    statusBar()->showMessage(tr("Hole: one hole at every point of the chosen sketch"));
+}
+
+void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<PatternFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_patternParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_patternParams = {};
+        m_patternParams.kind = kind;
+    }
+    // Features that make a tool (Extrude, Revolve, Hole), latest first.
+    m_choiceIds.clear();
+    QStringList names;
+    for (std::size_t i = timeline.marker(); i-- > 0;) {
+        const core::Feature& f = timeline.at(i);
+        if (dynamic_cast<const features::ToolFeature*>(&f) != nullptr && !f.isSuppressed() &&
+            f.state() == core::FeatureState::Ok) {
+            m_choiceIds.push_back(f.id());
+            names << QString::fromStdString(f.name());
+        }
+    }
+    if (m_choiceIds.empty() || m_document.body().isNull()) {
+        if (!m_commandFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(tr("Pattern: there is no Extrude, Revolve or Hole to repeat yet"), 6000);
+        return;
+    }
+    int current = 0;
+    for (std::size_t i = 0; i < m_choiceIds.size(); ++i) {
+        if (!m_patternParams.features.empty() && m_choiceIds[i] == m_patternParams.features.front()) {
+            current = static_cast<int>(i);
+        }
+    }
+    m_commandInput = m_document.body();
+    m_command = Command::Pattern;
+    const PatternFeature::Params& p = m_patternParams;
+    const bool circular = p.kind == PatternFeature::Kind::Circular;
+    m_panel = new FeaturePanel(this, circular ? tr("Circular Pattern") : tr("Rectangular Pattern"));
+    const QStringList axes{tr(kAxisNames[0]), tr(kAxisNames[1]), tr(kAxisNames[2])};
+    m_panelChoices.push_back(m_panel->addChoice(tr("Feature"), names, current));
+    if (circular) {
+        m_panelChoices.push_back(m_panel->addChoice(tr("Axis"), axes, static_cast<int>(p.axis)));
+        m_panelCounts.push_back(m_panel->addCount(tr("Quantity"), p.count, 1));
+        m_panelLengths.push_back(m_panel->addAngle(tr("Angle"), p.angle));
+    } else {
+        m_panelChoices.push_back(m_panel->addChoice(tr("Direction 1"), axes, static_cast<int>(p.direction1)));
+        m_panelCounts.push_back(m_panel->addCount(tr("Quantity"), p.count1, 1));
+        m_panelLengths.push_back(m_panel->addLength(tr("Spacing"), p.spacing1));
+        m_panelChoices.push_back(m_panel->addChoice(tr("Direction 2"), axes, static_cast<int>(p.direction2)));
+        m_panelCounts.push_back(m_panel->addCount(tr("Quantity 2"), p.count2, 1));
+        m_panelLengths.push_back(m_panel->addLength(tr("Spacing 2"), p.spacing2));
+    }
+    openCommandPanel();
+    statusBar()->showMessage(circular ? tr("Circular Pattern: copies of the feature around an origin axis")
+                                      : tr("Rectangular Pattern: copies of the feature along one or two directions"));
 }
 
 void MainWindow::editFeature(std::size_t index) {
@@ -1500,6 +1872,12 @@ void MainWindow::editFeature(std::size_t index) {
         startRevolve(feature.id());
     } else if (const auto* d = dynamic_cast<const DressUpFeature*>(&feature)) {
         startDressUp(d->params().kind, feature.id());
+    } else if (dynamic_cast<const ConstructionPlaneFeature*>(&feature) != nullptr) {
+        startOffsetPlane(feature.id());
+    } else if (dynamic_cast<const HoleFeature*>(&feature) != nullptr) {
+        startHole(feature.id());
+    } else if (const auto* pt = dynamic_cast<const PatternFeature*>(&feature)) {
+        startPattern(pt->params().kind, feature.id());
     } else {
         statusBar()->showMessage(tr("%1 features cannot be edited yet").arg(QString::fromStdString(feature.typeName())),
                                  4000);
@@ -1561,15 +1939,23 @@ void MainWindow::onTimelineMenu(const QPoint& pos) {
 
 void MainWindow::onBrowserActivated(QTreeWidgetItem* item) {
     const QString id = item->data(0, kFeatureIdRole).toString();
-    if (!id.isEmpty()) {
-        editSketch(id.toStdString());
+    if (id.isEmpty()) {
+        return;
+    }
+    const core::Feature* feature = m_document.timeline().find(id.toStdString());
+    if (feature != nullptr) {
+        editFeature(static_cast<std::size_t>(m_document.timeline().indexOf(*feature)));
     }
 }
 
 void MainWindow::onBrowserChanged(QTreeWidgetItem* item) {
     const QString id = item->data(0, kFeatureIdRole).toString();
-    if (auto* sketch = dynamic_cast<SketchFeature*>(m_document.timeline().find(id.toStdString()))) {
+    core::Feature* feature = m_document.timeline().find(id.toStdString());
+    if (auto* sketch = dynamic_cast<SketchFeature*>(feature)) {
         sketch->setVisible(item->checkState(0) == Qt::Checked);
+        refreshSketchDisplay();
+    } else if (auto* plane = dynamic_cast<ConstructionPlaneFeature*>(feature)) {
+        plane->setVisible(item->checkState(0) == Qt::Checked);
         refreshSketchDisplay();
     }
 }
@@ -1588,6 +1974,14 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
             const char* names[] = {"XY", "XZ", "YZ"};
             endPlanePick();
             createSketch(planes[pick->tag], names[pick->tag]);
+        } else if (pick->layer == "construction" && pick->tag >= 0 &&
+                   pick->tag < static_cast<int>(m_constructionIds.size())) {
+            const std::string planeId = m_constructionIds[static_cast<std::size_t>(pick->tag)];
+            const auto* feature = dynamic_cast<const ConstructionPlaneFeature*>(m_document.timeline().find(planeId));
+            if (feature != nullptr) {
+                endPlanePick();
+                createSketch(feature->plane(), feature->name(), planeId);
+            }
         } else if (pick->layer == "body" && !pick->face.isNull()) {
             if (const auto plane = kernel::planeOfFace(pick->face)) {
                 endPlanePick();
@@ -1602,6 +1996,42 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
         if (pick && pick->layer == "body" && pick->point) {
             dressUpClick(*pick->point);
         }
+        return;
+    }
+    if (m_command == Command::Plane) {
+        // The plane to offset from: an origin plane, a construction plane or a flat face.
+        if (!pick) {
+            return;
+        }
+        if (pick->layer == "planes" && pick->tag >= 0 && pick->tag < 3) {
+            const kernel::Plane planes[] = {kernel::Plane::xy(), kernel::Plane::xz(), kernel::Plane::yz()};
+            const char* names[] = {"XY", "XZ", "YZ"};
+            m_planeParams.base = planes[pick->tag];
+            m_planeParams.baseName = names[pick->tag];
+        } else if (pick->layer == "construction" && pick->tag >= 0 &&
+                   pick->tag < static_cast<int>(m_constructionIds.size())) {
+            const auto* f = dynamic_cast<const ConstructionPlaneFeature*>(
+                m_document.timeline().find(m_constructionIds[static_cast<std::size_t>(pick->tag)]));
+            if (f == nullptr || f->id() == m_commandFeatureId) {
+                return;
+            }
+            m_planeParams.base = f->plane();
+            m_planeParams.baseName = f->name();
+        } else if (pick->layer == "body" && !pick->face.isNull()) {
+            const auto plane = kernel::planeOfFace(pick->face);
+            if (!plane) {
+                statusBar()->showMessage(tr("That face is not flat"), 4000);
+                return;
+            }
+            m_planeParams.base = *plane;
+            m_planeParams.baseName = "Face";
+        } else {
+            return;
+        }
+        updateCommandPreview();
+        return;
+    }
+    if (m_command == Command::Hole || m_command == Command::Pattern) {
         return;
     }
     if (m_command == Command::Revolve && pick && pick->layer == "sketches" && pick->tag >= 0) {
@@ -1747,7 +2177,8 @@ void MainWindow::refreshSketchDisplay() {
             item.style.shaded = true;
             item.style.transparency = selected ? 0.3 : 0.65;
             item.style.color = selected ? kProfileSelected : kProfileIdle;
-            item.style.pickable = true;
+            // Not while choosing a plane: profiles are drawn on top and would win the pick.
+            item.style.pickable = !m_pickingPlane && m_command != Command::Plane;
             item.style.tag = static_cast<int>(m_profileTable.size());
             profiles.push_back(item);
             m_profileTable.push_back({sketch->id(), p.u, p.v});
@@ -1755,6 +2186,35 @@ void MainWindow::refreshSketchDisplay() {
     }
     m_viewport->setLayer("sketches", curves);
     m_viewport->setLayer("profiles", profiles);
+
+    // Construction planes: translucent orange, like Fusion's; clickable while choosing a plane.
+    std::vector<viewer::DisplayItem> planes;
+    m_constructionIds.clear();
+    const bool choosing = m_pickingPlane || m_command == Command::Plane;
+    const double size = std::max(20.0, kernel::boundingSize(m_document.body()) * 0.45);
+    for (std::size_t i = 0; i < timeline.marker() && i < timeline.size(); ++i) {
+        const auto* plane = dynamic_cast<const ConstructionPlaneFeature*>(&timeline.at(i));
+        if (plane == nullptr || plane->isSuppressed() || !plane->isVisible() || plane->id() == m_commandFeatureId) {
+            continue;
+        }
+        viewer::DisplayItem item;
+        item.shape = kernel::makePlaneSquare(plane->plane(), size);
+        item.style.shaded = true;
+        item.style.transparency = 0.72;
+        item.style.color = QColor(245, 170, 50);
+        item.style.onTop = false;
+        item.style.pickable = choosing;
+        item.style.tag = static_cast<int>(m_constructionIds.size());
+        planes.push_back(item);
+        viewer::DisplayItem outline;
+        outline.shape = item.shape;
+        outline.style.color = QColor(205, 120, 30);
+        outline.style.lineWidth = 1.2;
+        outline.style.onTop = false;
+        planes.push_back(outline);
+        m_constructionIds.push_back(plane->id());
+    }
+    m_viewport->setLayer("construction", planes);
 }
 
 void MainWindow::refreshPanels() {
@@ -1772,10 +2232,19 @@ void MainWindow::refreshPanels() {
         if (type == "Box") {
             return icon("box");
         }
-        for (const char* name : {"Revolve", "Fillet", "Chamfer", "Shell"}) {
+        for (const char* name : {"Revolve", "Fillet", "Chamfer", "Shell", "Hole"}) {
             if (type == name) {
                 return icon(QString::fromLatin1(name).toLower());
             }
+        }
+        if (type == "Plane") {
+            return icon("plane");
+        }
+        if (type == "Rectangular Pattern") {
+            return icon("rectPattern");
+        }
+        if (type == "Circular Pattern") {
+            return icon("circPattern");
         }
         return icon("import");
     };
@@ -1828,6 +2297,25 @@ void MainWindow::refreshPanels() {
     root->setIcon(0, icon("body"));
     new QTreeWidgetItem(root, {tr("Origin")});
     root->child(0)->setIcon(0, icon("origin"));
+    QTreeWidgetItem* construction = nullptr;
+    for (std::size_t i = 0; i < timeline.size(); ++i) {
+        const auto* plane = dynamic_cast<const ConstructionPlaneFeature*>(&timeline.at(i));
+        if (plane == nullptr) {
+            continue;
+        }
+        if (construction == nullptr) {
+            construction = new QTreeWidgetItem(root, {tr("Construction")});
+            construction->setIcon(0, icon("folder"));
+        }
+        auto* item = new QTreeWidgetItem(construction, {QString::fromStdString(plane->name())});
+        item->setIcon(0, icon("plane"));
+        item->setData(0, kFeatureIdRole, QString::fromStdString(plane->id()));
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(0, plane->isVisible() ? Qt::Checked : Qt::Unchecked);
+        item->setToolTip(0, tr("Offset %1 mm from %2. Double-click to edit.")
+                                .arg(plane->params().offset)
+                                .arg(QString::fromStdString(plane->params().baseName)));
+    }
     auto* sketches = new QTreeWidgetItem(root, {tr("Sketches")});
     sketches->setIcon(0, icon("folder"));
     for (std::size_t i = 0; i < timeline.size(); ++i) {
