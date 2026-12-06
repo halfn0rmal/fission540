@@ -323,6 +323,65 @@ const QHash<QString, Draw>& drawings() {
             arrowHead(p, {25, 3}, {25, 10}, 6, kBlue);
         };
         d["box"] = [](QPainter& p) { block(p, {16, 29}, 22, 12, kLightBlue); };
+        d["revolve"] = [](QPainter& p) {
+            // A vase-like solid of revolution beside its dashed axis, with a turning arrow.
+            p.setPen(pen(kOrange, 1.4, Qt::DashLine));
+            p.drawLine(QPointF(16, 3), QPointF(16, 29));
+            QPainterPath body;
+            body.moveTo(9, 27);
+            body.cubicTo(5, 20, 12, 15, 10, 9);
+            body.lineTo(22, 9);
+            body.cubicTo(20, 15, 27, 20, 23, 27);
+            body.closeSubpath();
+            p.setPen(pen(kInk, 1.4));
+            p.setBrush(kLightBlue);
+            p.drawPath(body);
+            p.setBrush(kFace);
+            p.drawEllipse(QRectF(10, 6.5, 12, 5));
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.8));
+            p.drawArc(QRectF(4, 21, 24, 9), 200 * 16, 140 * 16);
+            arrowHead(p, {27.5, 24.5}, {25, 28.5}, 5, kBlue);
+        };
+        d["fillet"] = [](QPainter& p) {
+            // A block corner rounded off, the round highlighted.
+            QPainterPath solid;
+            solid.moveTo(5, 28);
+            solid.lineTo(5, 6);
+            solid.lineTo(15, 6);
+            solid.quadTo(27, 6, 27, 18);
+            solid.lineTo(27, 28);
+            solid.closeSubpath();
+            p.setPen(pen(kInk, 1.4));
+            p.setBrush(kFace);
+            p.drawPath(solid);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 2.6));
+            QPainterPath round;
+            round.moveTo(15, 6);
+            round.quadTo(27, 6, 27, 18);
+            p.drawPath(round);
+        };
+        d["chamfer"] = [](QPainter& p) {
+            const QPolygonF solid{{5, 28}, {5, 6}, {17, 6}, {27, 16}, {27, 28}};
+            p.setPen(pen(kInk, 1.4));
+            p.setBrush(kFace);
+            p.drawPolygon(solid);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 2.6));
+            p.drawLine(QPointF(17, 6), QPointF(27, 16));
+        };
+        d["shell"] = [](QPainter& p) {
+            // An open box seen from above: outer block with the inside cut away.
+            block(p, {16, 29}, 22, 12, kFace);
+            const QPointF b(16, 17); // top front corner
+            const QPolygonF inner{b + QPointF(0, -2.2), b + QPointF(-7.6, -6.4), b + QPointF(0, -10.6),
+                                  b + QPointF(7.6, -6.4)};
+            p.setPen(pen(kInk, 1.2));
+            p.setBrush(QColor(140, 150, 162));
+            p.drawPolygon(inner);
+            p.setBrush(Qt::NoBrush);
+        };
         d["import"] = [](QPainter& p) {
             p.setPen(pen(kInk, 1.8));
             p.drawPolyline(QPolygonF{{5, 18}, {5, 27}, {27, 27}, {27, 18}});
@@ -480,6 +539,10 @@ QStatusBar { background: #f7f7f7; border-top: 1px solid #dcdcdc; color: #555; fo
 QStatusBar::item { border: none; }
 QToolTip { background: #ffffff; color: #333333; border: 1px solid #c0c0c0; padding: 4px; }
 QDialog { background: #f5f5f5; }
+QDialog#featurePanel { background: #fafafa; }
+QLabel#featurePanelTitle { background: #eceef1; border-bottom: 1px solid #d5d9de; padding: 7px 12px; font-size: 11px; font-weight: 700; color: #3a3f45; }
+QLabel#featurePanelSelection { color: #0696d7; }
+QLabel#featurePanelMessage { color: #c03030; }
 )");
 }
 

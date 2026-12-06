@@ -11,14 +11,15 @@ namespace fission::features {
 ExtrudeFeature::ExtrudeFeature(std::string id, std::string name, Params params)
     : core::Feature(std::move(id), std::move(name)), m_params(std::move(params)) {}
 
-kernel::Shape ExtrudeFeature::buildTool(const SketchFeature& sketch, const Params& params) {
-    if (params.profiles.empty()) {
+std::vector<kernel::Shape> ExtrudeFeature::profileFaces(const SketchFeature& sketch,
+                                                       const std::vector<ProfileRef>& refs) {
+    if (refs.empty()) {
         throw kernel::KernelError("No profiles selected");
     }
     const auto& profiles = sketch.profiles();
     std::vector<int> used;
     std::vector<kernel::Shape> faces;
-    for (const ProfileRef& ref : params.profiles) {
+    for (const ProfileRef& ref : refs) {
         const int index = kernel::findProfile(sketch.plane(), profiles, ref.u, ref.v);
         if (index < 0) {
             throw kernel::KernelError("A selected profile no longer exists in " + sketch.name());
@@ -28,7 +29,11 @@ kernel::Shape ExtrudeFeature::buildTool(const SketchFeature& sketch, const Param
             faces.push_back(profiles[static_cast<std::size_t>(index)].face);
         }
     }
+    return faces;
+}
 
+kernel::Shape ExtrudeFeature::buildTool(const SketchFeature& sketch, const Params& params) {
+    const std::vector<kernel::Shape> faces = profileFaces(sketch, params.profiles);
     double from = 0.0;
     double to = 0.0;
     switch (params.extent) {

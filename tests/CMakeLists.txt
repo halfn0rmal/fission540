@@ -15,6 +15,7 @@ add_executable(fission_tests
     sketch/test_solver.cpp
     sketch/test_edit.cpp
     features/test_sketch_extrude.cpp
+    features/test_modify.cpp
     io/test_sab.cpp
     io/test_f3d_design.cpp
     io/test_f3d_samples.cpp

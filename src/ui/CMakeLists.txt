@@ -3,12 +3,14 @@ add_library(fission_ui
     src/BoxDialog.cpp
     src/SketchEditor.cpp
     src/ExtrudePanel.cpp
+    src/FeaturePanel.cpp
     src/MarkingMenu.cpp
     src/Theme.cpp
     include/fission/ui/MainWindow.h
     include/fission/ui/BoxDialog.h
     include/fission/ui/SketchEditor.h
     include/fission/ui/ExtrudePanel.h
+    include/fission/ui/FeaturePanel.h
     include/fission/ui/MarkingMenu.h
     include/fission/ui/Theme.h
 )

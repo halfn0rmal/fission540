@@ -5,6 +5,8 @@
 #include <AIS_TextLabel.hxx>
 #include <Aspect_Grid.hxx>
 #include <AIS_ViewCube.hxx>
+#include <V3d_AmbientLight.hxx>
+#include <V3d_DirectionalLight.hxx>
 #include <Aspect_DisplayConnection.hxx>
 #include <Font_FontMgr.hxx>
 #include <Graphic3d_TransformPers.hxx>
@@ -16,6 +18,7 @@
 #include <Prs3d_PointAspect.hxx>
 #include <Quantity_Color.hxx>
 #include <StdSelect_BRepOwner.hxx>
+#include <StdSelect_ViewerSelector3d.hxx>
 #include <TCollection_ExtendedString.hxx>
 #include <Xw_Window.hxx>
 
@@ -25,6 +28,7 @@
 #include <QWheelEvent>
 
 #include <cmath>
+#include <numbers>
 #include <utility>
 
 namespace fission::viewer {
@@ -125,12 +129,26 @@ void OcctViewport::initViewer() {
     Handle(OpenGl_GraphicDriver) driver = new OpenGl_GraphicDriver(display, false);
 
     m_viewer = new V3d_Viewer(driver);
-    m_viewer->SetDefaultLights();
+    // Fusion-like studio lighting: soft ambient fill plus a key light that follows the
+    // camera (faces turned towards you are brightest) and a weaker fixed light from above.
+    Handle(V3d_AmbientLight) ambient = new V3d_AmbientLight(Quantity_NOC_WHITE);
+    ambient->SetIntensity(0.45f);
+    Handle(V3d_DirectionalLight) key = new V3d_DirectionalLight(V3d_Zneg, Quantity_NOC_WHITE, true);
+    key->SetDirection(gp_Dir(-0.3, 0.45, -1.0));
+    key->SetIntensity(0.75f);
+    Handle(V3d_DirectionalLight) top = new V3d_DirectionalLight(V3d_Zneg, Quantity_NOC_WHITE, false);
+    top->SetIntensity(0.25f);
+    m_viewer->AddLight(ambient);
+    m_viewer->AddLight(key);
+    m_viewer->AddLight(top);
     m_viewer->SetLightOn();
 
     m_context = new AIS_InteractiveContext(m_viewer);
     m_context->SetDisplayMode(AIS_Shaded, false);
     m_context->DefaultDrawer()->SetFaceBoundaryDraw(true);
+    // Finer tessellation than OCCT's default, so fillets and holes look round.
+    m_context->DefaultDrawer()->SetDeviationCoefficient(0.0004);
+    m_context->DefaultDrawer()->SetDeviationAngle(4.0 * std::numbers::pi / 180.0);
 
     m_view = m_viewer->CreateView();
     Handle(Xw_Window) window = new Xw_Window(display, static_cast<Aspect_Drawable>(winId()));
@@ -142,13 +160,23 @@ void OcctViewport::initViewer() {
     m_view->SetBgGradientColors(Quantity_Color(0.62, 0.64, 0.67, Quantity_TOC_sRGB),
                                 Quantity_Color(0.45, 0.47, 0.50, Quantity_TOC_sRGB),
                                 Aspect_GradientFillMethod_Vertical, false);
+    // Antialiased edges and per-pixel lighting.
+    m_view->ChangeRenderingParams().NbMsaaSamples = 4;
+    m_view->SetShadingModel(Graphic3d_TypeOfShadingModel_Phong);
     m_view->SetProj(V3d_XposYnegZpos);
     m_view->Camera()->SetProjectionType(Graphic3d_Camera::Projection_Perspective);
     m_view->SetSize(250.0);
 
     Handle(AIS_ViewCube) cube = new AIS_ViewCube();
     cube->SetSize(55.0);
-    cube->SetFontHeight(12.0);
+    cube->SetFontHeight(11.0);
+    // A light cube with soft grey labels and no axis triad, closer to Fusion's.
+    cube->SetDrawAxes(false);
+    cube->SetBoxColor(Quantity_Color(0.94, 0.95, 0.96, Quantity_TOC_sRGB));
+    cube->SetTextColor(Quantity_Color(0.30, 0.32, 0.35, Quantity_TOC_sRGB));
+    cube->SetInnerColor(Quantity_Color(0.75, 0.77, 0.80, Quantity_TOC_sRGB));
+    cube->SetBoxFacetExtension(cube->Size() * 0.12);
+    cube->SetRoundRadius(0.1);
     cube->SetTransformPersistence(new Graphic3d_TransformPers(
         Graphic3d_TMF_TriedronPers, Aspect_TOTP_RIGHT_UPPER, Graphic3d_Vec2i(85, 85)));
     m_context->Display(cube, false);
@@ -171,7 +199,7 @@ void OcctViewport::setBody(const kernel::Shape& body, bool pickFaces) {
     item.shape = body;
     item.style.shaded = true;
     item.style.onTop = false;
-    item.style.color = QColor(184, 189, 196);
+    item.style.color = QColor(196, 201, 208);
     item.style.pickable = pickFaces;
     item.style.pickFaces = pickFaces;
     setLayer("body", {item});
@@ -231,6 +259,19 @@ void OcctViewport::setLayer(const QString& layer, const std::vector<DisplayItem>
         if (st.shaded && st.transparency > 0.0) {
             drawer->SetFaceBoundaryDraw(false);
             obj->SetTransparency(st.transparency);
+        } else if (st.shaded) {
+            // Solid bodies: a satin finish with crisp dark edges, as in Fusion.
+            Graphic3d_MaterialAspect material(Graphic3d_NameOfMaterial_UserDefined);
+            material.SetMaterialType(Graphic3d_MATERIAL_PHYSIC);
+            material.SetAmbientColor(color);
+            material.SetDiffuseColor(color);
+            material.SetSpecularColor(Quantity_Color(0.18, 0.18, 0.18, Quantity_TOC_RGB));
+            material.SetEmissiveColor(Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_RGB));
+            material.SetShininess(0.45f);
+            obj->SetMaterial(material);
+            drawer->SetFaceBoundaryDraw(true);
+            drawer->SetFaceBoundaryAspect(
+                new Prs3d_LineAspect(Quantity_Color(0.22, 0.24, 0.27, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 1.2));
         }
         const int selectionMode =
             !st.pickable ? -1 : (st.pickFaces ? AIS_Shape::SelectionMode(TopAbs_FACE) : 0);
@@ -264,6 +305,13 @@ void OcctViewport::setLayer(const QString& layer, const std::vector<DisplayItem>
     update();
 }
 
+double OcctViewport::pixelSize() const {
+    if (m_view.IsNull()) {
+        return 1.0;
+    }
+    return m_view->Convert(static_cast<int>(std::lround(devicePixelRatioF() * 100.0))) / 100.0;
+}
+
 std::optional<Pick> OcctViewport::pickAt(const QPoint& pos) {
     if (m_view.IsNull()) {
         return std::nullopt;
@@ -278,6 +326,10 @@ std::optional<Pick> OcctViewport::pickAt(const QPoint& pos) {
         return std::nullopt;
     }
     Pick pick = it->second;
+    if (const auto& selector = m_context->MainSelector(); !selector.IsNull() && selector->NbPicked() > 0) {
+        const gp_Pnt p = selector->PickedPoint(1);
+        pick.point = kernel::Point3{p.X(), p.Y(), p.Z()};
+    }
     if (const auto owner = Handle(StdSelect_BRepOwner)::DownCast(m_context->DetectedOwner());
         !owner.IsNull() && owner->HasShape()) {
         if (owner->Shape().ShapeType() == TopAbs_FACE) {

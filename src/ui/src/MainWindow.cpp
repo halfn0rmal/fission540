@@ -7,9 +7,11 @@
 #include "fission/io/DesignFile.h"
 #include "fission/io/F3dImport.h"
 #include "fission/kernel/Compound.h"
+#include "fission/kernel/Modify.h"
 #include "fission/kernel/Properties.h"
 #include "fission/ui/BoxDialog.h"
 #include "fission/ui/ExtrudePanel.h"
+#include "fission/ui/FeaturePanel.h"
 #include "fission/ui/MarkingMenu.h"
 #include "fission/ui/SketchEditor.h"
 #include "fission/ui/Theme.h"
@@ -21,6 +23,7 @@
 #include <QComboBox>
 #include <QCursor>
 #include <QDockWidget>
+#include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -44,7 +47,9 @@
 
 namespace fission::ui {
 
+using features::DressUpFeature;
 using features::ExtrudeFeature;
+using features::RevolveFeature;
 using features::SketchFeature;
 using sketch::ConstraintType;
 
@@ -203,6 +208,9 @@ bool MainWindow::maybeSave() {
     }
     if (m_extrudePanel != nullptr) {
         finishExtrude(false);
+    }
+    if (m_panel != nullptr) {
+        finishCommand(false);
     }
     if (m_pickingPlane) {
         endPlanePick();
@@ -378,16 +386,40 @@ void MainWindow::createActions() {
     extrude->setIcon(icon("extrude"));
     m_modelActions.push_back(extrude);
 
+    QAction* revolve = createMenu->addAction(icon("revolve"), tr("&Revolve"));
+    revolve->setToolTip(tr("Revolve sketch profiles around an axis"));
+    connect(revolve, &QAction::triggered, this, [this] { startRevolve(); });
+    m_modelActions.push_back(revolve);
+
     createMenu->addSeparator();
     QAction* box = createMenu->addAction(tr("Box"));
     connect(box, &QAction::triggered, this, &MainWindow::addBox);
     box->setIcon(icon("box"));
     box->setToolTip(tr("Box primitive"));
     m_modelActions.push_back(box);
+    auto* modifyMenu = menuBar()->addMenu(tr("&Modify"));
+    QAction* fillet = modifyMenu->addAction(icon("fillet"), tr("&Fillet"));
+    fillet->setShortcut(QKeySequence(Qt::Key_F));
+    fillet->setToolTip(tr("Round edges (F)"));
+    connect(fillet, &QAction::triggered, this, [this] { startDressUp(DressUpFeature::Kind::Fillet); });
+    QAction* chamfer = modifyMenu->addAction(icon("chamfer"), tr("&Chamfer"));
+    chamfer->setToolTip(tr("Bevel edges"));
+    connect(chamfer, &QAction::triggered, this, [this] { startDressUp(DressUpFeature::Kind::Chamfer); });
+    QAction* shell = modifyMenu->addAction(icon("shell"), tr("&Shell"));
+    shell->setToolTip(tr("Hollow the body, opening the faces you pick"));
+    connect(shell, &QAction::triggered, this, [this] { startDressUp(DressUpFeature::Kind::Shell); });
+    for (QAction* a : {fillet, chamfer, shell}) {
+        m_modelActions.push_back(a);
+    }
+
     m_sketchPlaneAction = sketchButton;
     m_extrudeAction = extrude;
     m_boxAction = box;
-    for (QAction* a : {sketchButton, extrude, box}) {
+    m_revolveAction = revolve;
+    m_filletAction = fillet;
+    m_chamferAction = chamfer;
+    m_shellAction = shell;
+    for (QAction* a : {sketchButton, extrude, revolve, box, fillet, chamfer, shell}) {
         connect(a, &QAction::triggered, this, [this, a] { m_lastModelCommand = a; });
     }
 
@@ -403,8 +435,9 @@ void MainWindow::createActions() {
 
     // The SOLID ribbon.
     Ribbon ribbon(toolbar, {tr("SOLID")}, 0);
-    ribbon.group(tr("CREATE"), {sketchButton, extrude, box},
-                 {sketchMenu->menuAction(), nullptr, extrude, nullptr, box});
+    ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, box},
+                 {sketchMenu->menuAction(), nullptr, extrude, revolve, nullptr, box});
+    ribbon.group(tr("MODIFY"), {fillet, chamfer, shell}, {fillet, chamfer, nullptr, shell});
     ribbon.group(tr("INSERT"), {importAction}, {importAction});
     ribbon.group(tr("INSPECT"), {fit, home}, {fit, home});
     ribbon.finish();
@@ -418,6 +451,8 @@ void MainWindow::createActions() {
             m_sketchEditor->cancel();
         } else if (m_extrudePanel != nullptr) {
             finishExtrude(false);
+        } else if (m_panel != nullptr) {
+            finishCommand(false);
         } else if (m_pickingPlane) {
             endPlanePick();
             statusBar()->clearMessage();
@@ -550,7 +585,8 @@ void MainWindow::createBrowser() {
     dock->setObjectName("browser");
     dock->setWidget(m_browser);
     addDockWidget(Qt::LeftDockWidgetArea, dock);
-    resizeDocks({dock}, {210}, Qt::Horizontal);
+    m_browser->setMinimumWidth(190);
+    resizeDocks({dock}, {220}, Qt::Horizontal);
 }
 
 void MainWindow::createTimeline() {
@@ -628,7 +664,7 @@ void MainWindow::createTimeline() {
 }
 
 bool MainWindow::busy() const {
-    if (m_sketchEditor != nullptr || m_extrudePanel != nullptr || m_pickingPlane) {
+    if (m_sketchEditor != nullptr || m_extrudePanel != nullptr || m_panel != nullptr || m_pickingPlane) {
         statusBar()->showMessage(tr("Finish the current command first"), 4000);
         return true;
     }
@@ -810,6 +846,9 @@ void MainWindow::showMarkingMenu(QPoint globalPos) {
     } else if (m_extrudePanel != nullptr) {
         menu->addItem(item(tr("OK"), [this] { finishExtrude(true); }, true));
         menu->addItem(item(tr("Cancel"), [this] { finishExtrude(false); }));
+    } else if (m_panel != nullptr) {
+        menu->addItem(item(tr("OK"), [this] { finishCommand(true); }, true));
+        menu->addItem(item(tr("Cancel"), [this] { finishCommand(false); }));
     } else if (m_pickingPlane) {
         menu->addItem(item(tr("Cancel"), [this] {
             endPlanePick();
@@ -821,13 +860,20 @@ void MainWindow::showMarkingMenu(QPoint globalPos) {
         }
         menu->setSlot(MarkingMenu::NorthEast, MarkingMenu::fromAction(m_extrudeAction, tr("Extrude")));
         menu->setSlot(MarkingMenu::East, MarkingMenu::fromAction(m_sketchPlaneAction));
-        menu->setSlot(MarkingMenu::SouthEast, MarkingMenu::fromAction(m_boxAction));
+        menu->setSlot(MarkingMenu::SouthEast, MarkingMenu::fromAction(m_filletAction));
+        menu->setSlot(MarkingMenu::South, MarkingMenu::fromAction(m_revolveAction));
         menu->setSlot(MarkingMenu::SouthWest, MarkingMenu::fromAction(m_fitAction));
         menu->setSlot(MarkingMenu::West, MarkingMenu::fromAction(m_homeAction, tr("Home View")));
+        menu->setSlot(MarkingMenu::NorthWest, MarkingMenu::fromAction(m_shellAction));
 
         menu->addItem(MarkingMenu::fromAction(m_sketchPlaneAction));
         menu->addItem(MarkingMenu::fromAction(m_extrudeAction, tr("Extrude")));
+        menu->addItem(MarkingMenu::fromAction(m_revolveAction));
         menu->addItem(MarkingMenu::fromAction(m_boxAction));
+        menu->addSeparator();
+        menu->addItem(MarkingMenu::fromAction(m_filletAction));
+        menu->addItem(MarkingMenu::fromAction(m_chamferAction));
+        menu->addItem(MarkingMenu::fromAction(m_shellAction));
         menu->addSeparator();
         menu->addItem(MarkingMenu::fromAction(m_fitAction));
         menu->addItem(MarkingMenu::fromAction(m_homeAction, tr("Home View")));
@@ -842,7 +888,7 @@ void MainWindow::endPlanePick() {
 }
 
 void MainWindow::editSketch(const std::string& featureId) {
-    if (m_sketchEditor != nullptr || m_extrudePanel != nullptr) {
+    if (m_sketchEditor != nullptr || m_extrudePanel != nullptr || m_panel != nullptr) {
         return;
     }
     auto* feature = dynamic_cast<SketchFeature*>(m_document.timeline().find(featureId));
@@ -1032,6 +1078,403 @@ void MainWindow::finishExtrude(bool accepted) {
     recompute();
 }
 
+// ---------------------------------------------------------------------------
+// Revolve, Fillet, Chamfer, Shell
+
+namespace {
+
+const QColor kPickHighlight(255, 115, 0);
+
+QString dressUpTitle(DressUpFeature::Kind kind) {
+    switch (kind) {
+    case DressUpFeature::Kind::Fillet:
+        return QObject::tr("Fillet");
+    case DressUpFeature::Kind::Chamfer:
+        return QObject::tr("Chamfer");
+    case DressUpFeature::Kind::Shell:
+        return QObject::tr("Shell");
+    }
+    return {};
+}
+
+} // namespace
+
+void MainWindow::startRevolve(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    m_markerBeforeEdit = timeline.marker();
+    if (!editFeatureId.empty()) {
+        auto* feature = dynamic_cast<RevolveFeature*>(timeline.find(editFeatureId));
+        if (feature == nullptr) {
+            return;
+        }
+        m_revolveParams = feature->params();
+        timeline.setMarker(static_cast<std::size_t>(timeline.indexOf(*feature)));
+        recompute();
+        m_extrudeParams = {};
+        m_extrudeParams.sketchId = m_revolveParams.sketchId;
+        m_extrudeParams.profiles = m_revolveParams.profiles;
+    } else {
+        const SketchFeature* latest = nullptr;
+        for (std::size_t i = 0; i < timeline.marker(); ++i) {
+            const auto* s = dynamic_cast<const SketchFeature*>(&timeline.at(i));
+            if (s != nullptr && !s->isSuppressed() && !s->profiles().empty()) {
+                latest = s;
+            }
+        }
+        if (latest == nullptr) {
+            statusBar()->showMessage(tr("Nothing to revolve: draw a closed shape in a sketch first."), 6000);
+            return;
+        }
+        m_revolveParams = {};
+        if (m_extrudeParams.profiles.empty() || m_extrudeParams.sketchId.empty()) {
+            m_extrudeParams = {};
+            m_extrudeParams.sketchId = latest->id();
+            if (latest->profiles().size() == 1) {
+                m_extrudeParams.profiles = {{latest->profiles()[0].u, latest->profiles()[0].v}};
+            }
+        }
+    }
+
+    m_command = Command::Revolve;
+    m_panel = new FeaturePanel(this, tr("Revolve"));
+    m_panelSelection = m_panel->addSelection(tr("Profiles"));
+    m_panelAxis = m_panel->addChoice(tr("Axis"), {});
+    m_axisSketchId.clear();
+    m_panelSize = m_panel->addAngle(tr("Angle"), m_revolveParams.angle);
+    m_panelOperation = m_panel->addChoice(tr("Operation"), {tr("Join"), tr("Cut"), tr("Intersect"), tr("New body")},
+                                          static_cast<int>(m_revolveParams.operation));
+    fillAxisChoices();
+    connect(m_panel, &FeaturePanel::changed, this, &MainWindow::updateCommandPreview);
+    connect(m_panel, &QDialog::accepted, this, [this] { finishCommand(true); });
+    connect(m_panel, &QDialog::rejected, this, [this] { finishCommand(false); });
+    m_panel->showBeside(QRect(mapToGlobal(m_viewport->geometry().topLeft()), m_viewport->size()));
+    for (QAction* a : m_modelActions) {
+        a->setEnabled(false);
+    }
+    updateCommandPreview();
+    statusBar()->showMessage(tr("Revolve: click profiles, and a sketch line (or choose an axis) to turn them around"));
+}
+
+// Lists the profile sketch's lines and the origin axes; keeps the current choice if it
+// is still there, else prefers a construction line, else an axis lying in the sketch plane.
+void MainWindow::fillAxisChoices() {
+    if (m_panelAxis == nullptr || m_axisSketchId == m_extrudeParams.sketchId) {
+        return;
+    }
+    const bool firstFill = m_axisSketchId.empty();
+    m_axisSketchId = m_extrudeParams.sketchId;
+    const QSignalBlocker block(m_panelAxis);
+    m_panelAxis->clear();
+    m_axisChoices.clear();
+    const auto* sketch = dynamic_cast<const SketchFeature*>(m_document.timeline().find(m_axisSketchId));
+    int preferred = -1;
+    if (sketch != nullptr) {
+        const auto& geoms = sketch->sketch().geometries();
+        int n = 0;
+        for (std::size_t i = 0; i < geoms.size(); ++i) {
+            if (geoms[i].type != sketch::GeomType::Line) {
+                continue;
+            }
+            ++n;
+            QString label = tr("Sketch line %1").arg(n);
+            if (geoms[i].construction) {
+                label += tr(" (construction)");
+                if (preferred < 0) {
+                    preferred = static_cast<int>(m_axisChoices.size());
+                }
+            }
+            m_panelAxis->addItem(label);
+            m_axisChoices.push_back(static_cast<int>(i));
+        }
+    }
+    const char* axes[] = {"X axis", "Y axis", "Z axis"};
+    for (int k = 0; k < 3; ++k) {
+        m_panelAxis->addItem(tr(axes[k]));
+        m_axisChoices.push_back(-1 - k);
+    }
+    // Keep the feature's own axis when editing.
+    int current = -1;
+    if (firstFill && !m_commandFeatureId.empty()) {
+        const int wanted = m_revolveParams.axis == RevolveFeature::Axis::SketchLine
+                               ? m_revolveParams.axisLine
+                               : -static_cast<int>(m_revolveParams.axis);
+        const auto it = std::find(m_axisChoices.begin(), m_axisChoices.end(), wanted);
+        if (it != m_axisChoices.end()) {
+            current = static_cast<int>(it - m_axisChoices.begin());
+        }
+    }
+    if (current < 0) {
+        current = preferred;
+    }
+    if (current < 0 && sketch != nullptr) {
+        // An origin axis in the sketch plane: Y for XY, Z otherwise.
+        const bool flat = std::abs(sketch->plane().normal.z) > 0.9;
+        const int axisChoice = flat ? -2 : -3;
+        current = static_cast<int>(std::find(m_axisChoices.begin(), m_axisChoices.end(), axisChoice) - m_axisChoices.begin());
+    }
+    m_panelAxis->setCurrentIndex(std::max(0, current));
+}
+
+void MainWindow::startDressUp(DressUpFeature::Kind kind, const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    m_markerBeforeEdit = timeline.marker();
+    if (!editFeatureId.empty()) {
+        auto* feature = dynamic_cast<DressUpFeature*>(timeline.find(editFeatureId));
+        if (feature == nullptr) {
+            return;
+        }
+        m_dressParams = feature->params();
+        timeline.setMarker(static_cast<std::size_t>(timeline.indexOf(*feature)));
+        recompute();
+    } else {
+        m_dressParams = {};
+        m_dressParams.kind = kind;
+        m_dressParams.size = kind == DressUpFeature::Kind::Shell ? 2.0 : 1.0;
+    }
+    if (m_document.body().isNull()) {
+        if (!editFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(tr("There is no body to modify yet"), 6000);
+        return;
+    }
+    m_commandInput = m_document.body();
+    m_command = Command::DressUp;
+    m_extrudeParams = {}; // no profile selection while picking edges
+    const QString title = dressUpTitle(m_dressParams.kind);
+    m_panel = new FeaturePanel(this, title);
+    const bool shell = m_dressParams.kind == DressUpFeature::Kind::Shell;
+    m_panelSelection = m_panel->addSelection(shell ? tr("Faces to remove") : tr("Edges"));
+    const QString sizeLabel = m_dressParams.kind == DressUpFeature::Kind::Fillet ? tr("Radius")
+                              : shell                                             ? tr("Inside thickness")
+                                                                                  : tr("Distance");
+    m_panelSize = m_panel->addLength(sizeLabel, m_dressParams.size, 0.001);
+    m_panelSize->setSingleStep(0.5);
+    connect(m_panel, &FeaturePanel::changed, this, &MainWindow::updateCommandPreview);
+    connect(m_panel, &QDialog::accepted, this, [this] { finishCommand(true); });
+    connect(m_panel, &QDialog::rejected, this, [this] { finishCommand(false); });
+    m_panel->showBeside(QRect(mapToGlobal(m_viewport->geometry().topLeft()), m_viewport->size()));
+    for (QAction* a : m_modelActions) {
+        a->setEnabled(false);
+    }
+    refreshSketchDisplay();
+    updateCommandPreview();
+    statusBar()->showMessage(shell ? tr("Shell: click faces to open (none gives a closed hollow body)")
+                                   : tr("%1: click edges, or a face for all its edges").arg(title));
+}
+
+void MainWindow::readCommandPanel() {
+    if (m_panel == nullptr) {
+        return;
+    }
+    if (m_command == Command::DressUp) {
+        m_dressParams.size = m_panelSize->value();
+        return;
+    }
+    m_revolveParams.sketchId = m_extrudeParams.sketchId;
+    m_revolveParams.profiles = m_extrudeParams.profiles;
+    m_revolveParams.angle = m_panelSize->value();
+    m_revolveParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
+    const int index = m_panelAxis->currentIndex();
+    if (index >= 0 && index < static_cast<int>(m_axisChoices.size())) {
+        const int choice = m_axisChoices[static_cast<std::size_t>(index)];
+        if (choice >= 0) {
+            m_revolveParams.axis = RevolveFeature::Axis::SketchLine;
+            m_revolveParams.axisLine = choice;
+        } else {
+            m_revolveParams.axis = static_cast<RevolveFeature::Axis>(-choice);
+            m_revolveParams.axisLine = -1;
+        }
+    }
+}
+
+void MainWindow::updateCommandPreview() {
+    if (m_panel == nullptr) {
+        return;
+    }
+    readCommandPanel();
+    if (m_command == Command::Revolve) {
+        const auto count = static_cast<int>(m_revolveParams.profiles.size());
+        m_panelSelection->setText(count == 0 ? tr("Click profiles in the view") : tr("%n selected", nullptr, count));
+        refreshSketchDisplay();
+        const auto* sketch = dynamic_cast<const SketchFeature*>(m_document.timeline().find(m_revolveParams.sketchId));
+        if (sketch == nullptr || m_revolveParams.profiles.empty()) {
+            m_viewport->clearLayer("preview");
+            m_panel->setMessage({});
+            return;
+        }
+        try {
+            viewer::DisplayItem item;
+            item.shape = RevolveFeature::buildTool(*sketch, m_revolveParams);
+            item.style.shaded = true;
+            item.style.transparency = 0.45;
+            item.style.onTop = false;
+            item.style.color = m_revolveParams.operation == features::BodyOperation::Cut ? QColor(220, 60, 60)
+                                                                                         : QColor(60, 140, 230);
+            m_viewport->setLayer("preview", {item});
+            m_panel->setMessage({});
+        } catch (const std::exception& e) {
+            m_viewport->clearLayer("preview");
+            m_panel->setMessage(QString::fromUtf8(e.what()));
+        }
+        return;
+    }
+
+    // Dress-up: show the result, with the picked edges or faces highlighted.
+    const bool shell = m_dressParams.kind == DressUpFeature::Kind::Shell;
+    const auto count = static_cast<int>(m_dressParams.refs.size());
+    m_panelSelection->setText(count == 0 ? (shell ? tr("None (closed hollow)") : tr("Click edges in the view"))
+                                         : tr("%n selected", nullptr, count));
+    std::vector<viewer::DisplayItem> picked;
+    try {
+        for (const kernel::Shape& s : DressUpFeature::resolve(m_commandInput, m_dressParams)) {
+            viewer::DisplayItem item;
+            item.shape = s;
+            item.style.color = kPickHighlight;
+            if (shell) {
+                item.style.shaded = true;
+                item.style.transparency = 0.5;
+            } else {
+                item.style.lineWidth = 3.0;
+            }
+            picked.push_back(item);
+        }
+    } catch (const std::exception&) {
+        // Reported below by apply().
+    }
+    m_viewport->setLayer("picked", picked);
+    if (m_dressParams.refs.empty() && !shell) {
+        m_viewport->setBody(m_commandInput, true);
+        m_panel->setMessage({});
+        return;
+    }
+    try {
+        m_viewport->setBody(DressUpFeature::apply(m_commandInput, m_dressParams), true);
+        m_panel->setMessage({});
+    } catch (const std::exception& e) {
+        m_viewport->setBody(m_commandInput, true);
+        m_panel->setMessage(QString::fromUtf8(e.what()));
+    }
+}
+
+void MainWindow::dressUpClick(const kernel::Point3& at) {
+    const double px = m_viewport->pixelSize();
+    auto& refs = m_dressParams.refs;
+    // Whether a reference points at `shape` of the input body.
+    auto refersTo = [this](const kernel::Point3& ref, const kernel::Shape& shape, bool face) {
+        const auto found = face ? kernel::findFace(m_commandInput, ref, 1e-4) : kernel::findEdge(m_commandInput, ref, 1e-4);
+        return found && kernel::sameShape(*found, shape);
+    };
+    if (m_dressParams.kind == DressUpFeature::Kind::Shell) {
+        const auto face = kernel::findFace(m_commandInput, at, std::max(8.0 * px, m_dressParams.size * 1.5));
+        if (!face) {
+            return;
+        }
+        const auto before = refs.size();
+        std::erase_if(refs, [&](const kernel::Point3& r) { return refersTo(r, *face, true); });
+        if (refs.size() == before) {
+            refs.push_back(kernel::pointOnFace(*face, at));
+        }
+        updateCommandPreview();
+        return;
+    }
+    // An edge near the click (the preview may already have rounded it away), else every
+    // edge of the face under the click.
+    const double reach = std::max(8.0 * px, m_dressParams.size * 1.5);
+    std::vector<kernel::Shape> edges;
+    if (const auto edge = kernel::findEdge(m_commandInput, at, std::max(8.0 * px, 1e-3))) {
+        edges = {*edge};
+    } else if (const auto near = kernel::findEdge(m_commandInput, at, reach)) {
+        edges = {*near};
+    } else if (const auto face = kernel::findFace(m_commandInput, at, reach)) {
+        edges = kernel::edgesOf(*face);
+    }
+    if (edges.empty()) {
+        return;
+    }
+    auto selected = [&](const kernel::Shape& e) {
+        return std::any_of(refs.begin(), refs.end(), [&](const kernel::Point3& r) { return refersTo(r, e, false); });
+    };
+    const bool allSelected = std::all_of(edges.begin(), edges.end(), selected);
+    for (const kernel::Shape& e : edges) {
+        if (allSelected) {
+            std::erase_if(refs, [&](const kernel::Point3& r) { return refersTo(r, e, false); });
+        } else if (!selected(e)) {
+            refs.push_back(kernel::edgeMidpoint(e));
+        }
+    }
+    updateCommandPreview();
+}
+
+void MainWindow::finishCommand(bool accepted) {
+    if (m_panel == nullptr) {
+        return;
+    }
+    readCommandPanel();
+    FeaturePanel* panel = m_panel;
+    m_panel = nullptr;
+    panel->hide();
+    panel->deleteLater();
+    const Command command = m_command;
+    m_command = Command::None;
+    m_panelSelection = nullptr;
+    m_panelSize = nullptr;
+    m_panelAxis = nullptr;
+    m_panelOperation = nullptr;
+    m_viewport->clearLayer("preview");
+    m_viewport->clearLayer("picked");
+    for (QAction* a : m_modelActions) {
+        a->setEnabled(true);
+    }
+
+    auto& timeline = m_document.timeline();
+    const bool revolve = command == Command::Revolve;
+    const bool shell = m_dressParams.kind == DressUpFeature::Kind::Shell;
+    if (accepted && revolve && m_revolveParams.profiles.empty()) {
+        statusBar()->showMessage(tr("Revolve cancelled: no profiles were selected"), 6000);
+        accepted = false;
+    } else if (accepted && !revolve && !shell && m_dressParams.refs.empty()) {
+        statusBar()->showMessage(tr("%1 cancelled: no edges were selected").arg(dressUpTitle(m_dressParams.kind)), 6000);
+        accepted = false;
+    }
+    if (accepted && m_commandFeatureId.empty()) {
+        if (revolve) {
+            timeline.insert(std::make_unique<RevolveFeature>(m_document.nextFeatureId(), uniqueName("Revolve"),
+                                                             m_revolveParams));
+            if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(m_revolveParams.sketchId))) {
+                sketch->setVisible(false);
+            }
+        } else {
+            const std::string type = dressUpTitle(m_dressParams.kind).toStdString();
+            timeline.insert(std::make_unique<DressUpFeature>(m_document.nextFeatureId(), uniqueName(type), m_dressParams));
+        }
+    } else if (!m_commandFeatureId.empty()) {
+        if (accepted) {
+            if (auto* r = dynamic_cast<RevolveFeature*>(timeline.find(m_commandFeatureId))) {
+                r->setParams(m_revolveParams);
+            } else if (auto* d = dynamic_cast<DressUpFeature*>(timeline.find(m_commandFeatureId))) {
+                d->setParams(m_dressParams);
+            }
+        }
+        timeline.setMarker(m_markerBeforeEdit);
+    }
+    m_commandFeatureId.clear();
+    m_commandInput = {};
+    m_extrudeParams = {};
+    m_axisSketchId.clear();
+    recompute();
+}
+
 void MainWindow::editFeature(std::size_t index) {
     if (busy()) {
         return;
@@ -1041,6 +1484,10 @@ void MainWindow::editFeature(std::size_t index) {
         editSketch(feature.id());
     } else if (dynamic_cast<const ExtrudeFeature*>(&feature) != nullptr) {
         startExtrude(feature.id());
+    } else if (dynamic_cast<const RevolveFeature*>(&feature) != nullptr) {
+        startRevolve(feature.id());
+    } else if (const auto* d = dynamic_cast<const DressUpFeature*>(&feature)) {
+        startDressUp(d->params().kind, feature.id());
     } else {
         statusBar()->showMessage(tr("%1 features cannot be edited yet").arg(QString::fromStdString(feature.typeName())),
                                  4000);
@@ -1139,6 +1586,20 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
         }
         return;
     }
+    if (m_command == Command::DressUp) {
+        if (pick && pick->layer == "body" && pick->point) {
+            dressUpClick(*pick->point);
+        }
+        return;
+    }
+    if (m_command == Command::Revolve && pick && pick->layer == "sketches" && pick->tag >= 0) {
+        // A line of the profile's sketch: use it as the axis.
+        const auto it = std::find(m_axisChoices.begin(), m_axisChoices.end(), pick->tag);
+        if (it != m_axisChoices.end()) {
+            m_panelAxis->setCurrentIndex(static_cast<int>(it - m_axisChoices.begin()));
+        }
+        return;
+    }
     if (!pick || pick->layer != "profiles" || pick->tag < 0 ||
         pick->tag >= static_cast<int>(m_profileTable.size())) {
         return;
@@ -1163,6 +1624,9 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
     if (m_extrudePanel != nullptr) {
         m_extrudePanel->setProfileCount(static_cast<int>(refs.size()));
         updateExtrudePreview();
+    } else if (m_command == Command::Revolve) {
+        fillAxisChoices();
+        updateCommandPreview();
     } else {
         statusBar()->showMessage(tr("%n profile(s) selected. Press E to extrude.", nullptr, static_cast<int>(refs.size())));
     }
@@ -1231,18 +1695,30 @@ void MainWindow::refreshSketchDisplay() {
         if (sketch == nullptr || sketch->isSuppressed() || !sketch->isVisible() || sketch->id() == m_sketchFeatureId) {
             continue;
         }
-        for (const sketch::Geometry& g : sketch->sketch().geometries()) {
+        const bool axisSource = m_command == Command::Revolve && sketch->id() == m_extrudeParams.sketchId;
+        const auto& geoms = sketch->sketch().geometries();
+        for (std::size_t gi = 0; gi < geoms.size(); ++gi) {
+            const sketch::Geometry& g = geoms[gi];
             if (g.type == sketch::GeomType::Point) {
                 continue;
             }
             viewer::DisplayItem item;
+            if (axisSource && g.type == sketch::GeomType::Line) {
+                item.style.pickable = true;
+                item.style.tag = static_cast<int>(gi);
+            }
             item.shape = kernel::makeEdge(sketch->plane(), SketchFeature::toPlanarCurve(g));
             item.style.color = g.construction ? kConstructionCurve : g.external ? QColor(150, 60, 150) : kSketchCurve;
             item.style.dashed = g.construction;
             item.style.lineWidth = 1.5;
+            if (axisSource && m_revolveParams.axis == RevolveFeature::Axis::SketchLine &&
+                m_revolveParams.axisLine == static_cast<int>(gi)) {
+                item.style.color = QColor(255, 115, 0);
+                item.style.lineWidth = 3.0;
+            }
             curves.push_back(item);
         }
-        if (m_sketchEditor != nullptr) {
+        if (m_sketchEditor != nullptr || m_command == Command::DressUp) {
             continue;
         }
         const bool fromThisSketch = m_extrudeParams.sketchId == sketch->id();
@@ -1284,6 +1760,11 @@ void MainWindow::refreshPanels() {
         if (type == "Box") {
             return icon("box");
         }
+        for (const char* name : {"Revolve", "Fillet", "Chamfer", "Shell"}) {
+            if (type == name) {
+                return icon(QString::fromLatin1(name).toLower());
+            }
+        }
         return icon("import");
     };
     auto addMarker = [this] {
@@ -1320,7 +1801,8 @@ void MainWindow::refreshPanels() {
         auto* item = new QListWidgetItem(QIcon(pix), QString(), m_timeline);
         item->setData(kTimelineIndexRole, QVariant::fromValue(i));
         item->setToolTip(tip + tr("\nDouble-click to edit; right-click for more"));
-        if (feature.id() == m_sketchFeatureId || feature.id() == m_extrudeFeatureId) {
+        if (feature.id() == m_sketchFeatureId || feature.id() == m_extrudeFeatureId ||
+            feature.id() == m_commandFeatureId) {
             item->setSelected(true);
         }
     }

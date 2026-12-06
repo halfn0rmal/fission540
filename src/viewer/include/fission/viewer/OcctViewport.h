@@ -53,6 +53,7 @@ struct Pick {
     int tag = -1;
     kernel::Shape face; // the face under the cursor, for items picked by face
     kernel::Shape edge; // or the edge, when edges are pickable
+    std::optional<kernel::Point3> point; // where the pick ray met it
 };
 
 // 3D viewport backed by an OCCT V3d view rendered into this widget's native X11 window.
@@ -97,6 +98,8 @@ public:
     [[nodiscard]] double planePixelSize() const;
     // (u, v) on the input plane under a widget position.
     std::optional<QPointF> toPlane(const QPoint& pos) const;
+    // Model length of one screen pixel (at the view's focus).
+    [[nodiscard]] double pixelSize() const;
     // Where a model point appears in the widget.
     [[nodiscard]] QPoint toWidget(const kernel::Point3& point) const;
 

@@ -1,7 +1,10 @@
 #pragma once
 
 #include "fission/core/Document.h"
+#include "fission/features/DressUpFeature.h"
 #include "fission/features/ExtrudeFeature.h"
+#include "fission/features/RevolveFeature.h"
+#include "fission/kernel/Shape.h"
 #include "fission/kernel/Planar.h"
 #include "fission/sketch/Sketch.h"
 
@@ -12,6 +15,9 @@
 #include <vector>
 
 class QAction;
+class QComboBox;
+class QDoubleSpinBox;
+class QLabel;
 class QListWidget;
 class QListWidgetItem;
 class QToolBar;
@@ -25,6 +31,7 @@ class OcctViewport;
 namespace fission::ui {
 
 class ExtrudePanel;
+class FeaturePanel;
 class SketchEditor;
 
 // Fusion-style layout: browser on the left, viewport in the centre,
@@ -70,6 +77,14 @@ private:
     void finishSketch();
     void startExtrude(const std::string& editFeatureId = {});
     void finishExtrude(bool accepted);
+    // Revolve, Fillet, Chamfer and Shell: one command at a time, with a FeaturePanel.
+    void startRevolve(const std::string& editFeatureId = {});
+    void startDressUp(features::DressUpFeature::Kind kind, const std::string& editFeatureId = {});
+    void finishCommand(bool accepted);
+    void updateCommandPreview();
+    void dressUpClick(const kernel::Point3& at);
+    void fillAxisChoices();
+    void readCommandPanel();
     void editFeature(std::size_t index);
     void deleteFeature(std::size_t index);
 
@@ -109,6 +124,10 @@ private:
     QAction* m_boxAction = nullptr;
     QAction* m_fitAction = nullptr;
     QAction* m_homeAction = nullptr;
+    QAction* m_revolveAction = nullptr;
+    QAction* m_filletAction = nullptr;
+    QAction* m_chamferAction = nullptr;
+    QAction* m_shellAction = nullptr;
 
     // Choosing a sketch plane.
     bool m_pickingPlane = false;
@@ -122,6 +141,26 @@ private:
     ExtrudePanel* m_extrudePanel = nullptr;
     std::string m_extrudeFeatureId; // empty when creating
     features::ExtrudeFeature::Params m_extrudeParams;
+
+    // Revolve / Fillet / Chamfer / Shell being created or edited. Revolve picks profiles
+    // through m_extrudeParams.sketchId / .profiles, like Extrude.
+    enum class Command {
+        None,
+        Revolve,
+        DressUp,
+    };
+    Command m_command = Command::None;
+    FeaturePanel* m_panel = nullptr;
+    std::string m_commandFeatureId; // empty when creating
+    kernel::Shape m_commandInput;   // the body the dress-up feature modifies
+    features::DressUpFeature::Params m_dressParams;
+    features::RevolveFeature::Params m_revolveParams;
+    QLabel* m_panelSelection = nullptr;
+    QDoubleSpinBox* m_panelSize = nullptr;
+    QComboBox* m_panelAxis = nullptr;
+    QComboBox* m_panelOperation = nullptr;
+    std::string m_axisSketchId;     // whose lines m_panelAxis lists
+    std::vector<int> m_axisChoices; // per axis entry: a sketch line index, or -1/-2/-3 for X/Y/Z
 
     // Pickable profiles currently shown, indexed by their display tag.
     struct ProfileEntry {

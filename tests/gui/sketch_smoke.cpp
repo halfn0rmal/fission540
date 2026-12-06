@@ -262,6 +262,33 @@ int main(int argc, char* argv[]) {
         ok = ok && shown;
     }
 
+    // Fillet the front top edge (y = 0, z = 15) with a 3 mm radius.
+    trigger("Home");
+    QTest::qWait(300);
+    trigger("&Fillet");
+    QTest::qWait(300);
+    click(at(30, 0.2, 14.8));
+    QTest::qWait(300);
+    QDialog* filletPanel = nullptr;
+    for (QWidget* top : QApplication::topLevelWidgets()) {
+        if (auto* d = qobject_cast<QDialog*>(top); d != nullptr && d->isVisible() && d->windowTitle() == "Fillet") {
+            filletPanel = d;
+        }
+    }
+    if (filletPanel == nullptr) {
+        std::fprintf(stderr, "fillet panel did not open\n");
+        return 2;
+    }
+    filletPanel->findChildren<QDoubleSpinBox*>().at(0)->setValue(3.0);
+    QTest::qWait(400);
+    screenshot("3c-fillet-preview");
+    filletPanel->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+    QTest::qWait(500);
+    const double filleted = plate - 9.0 * (1.0 - std::numbers::pi / 4.0) * 50.0;
+    actual = kernel::volume(w.document().body());
+    std::printf("after fillet %.3f (expected %.3f)\n", actual, filleted);
+    ok = ok && near(actual, filleted, 1e-6);
+
     // Sketch on the plate's top face and cut a second hole through it.
     trigger("Home");
     QTest::qWait(300);
@@ -339,13 +366,13 @@ int main(int argc, char* argv[]) {
     screenshot("7-result");
 
     int projected = 0;
-    for (const auto& g : static_cast<const features::SketchFeature&>(w.document().timeline().at(2)).sketch().geometries()) {
+    for (const auto& g : static_cast<const features::SketchFeature&>(w.document().timeline().at(3)).sketch().geometries()) {
         projected += g.external && g.type != sketch::GeomType::Point ? 1 : 0;
     }
     std::printf("projected curves in face sketch: %d (expected 5: the top face's outline and hole)\n", projected);
     ok = ok && projected == 5;
 
-    const double cut = plate - std::numbers::pi * 16.0 * 15.0;
+    const double cut = filleted - std::numbers::pi * 16.0 * 15.0;
     actual = kernel::volume(w.document().body());
     std::printf("after cut %.3f (expected %.3f)\n", actual, cut);
     ok = ok && near(actual, cut, 1e-6);
@@ -365,7 +392,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, cut, 1e-9) && w.document().timeline().size() == 4;
+    ok = ok && near(reopened, cut, 1e-9) && w.document().timeline().size() == 5;
     screenshot("8-reopened");
     QFile::remove(file);
 

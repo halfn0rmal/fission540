@@ -2,7 +2,9 @@
 
 #include "fission/core/Json.h"
 #include "fission/features/BoxFeature.h"
+#include "fission/features/DressUpFeature.h"
 #include "fission/features/ExtrudeFeature.h"
+#include "fission/features/RevolveFeature.h"
 #include "fission/features/ImportedBodyFeature.h"
 #include "fission/features/SketchFeature.h"
 #include "fission/kernel/Brep.h"
@@ -97,6 +99,19 @@ constexpr Names<features::ExtrudeFeature::Extent, 3> kExtents{{{
     {features::ExtrudeFeature::Extent::OneSide, "oneSide"},
     {features::ExtrudeFeature::Extent::Symmetric, "symmetric"},
     {features::ExtrudeFeature::Extent::TwoSides, "twoSides"},
+}}};
+
+constexpr Names<features::RevolveFeature::Axis, 4> kAxes{{{
+    {features::RevolveFeature::Axis::SketchLine, "sketchLine"},
+    {features::RevolveFeature::Axis::X, "x"},
+    {features::RevolveFeature::Axis::Y, "y"},
+    {features::RevolveFeature::Axis::Z, "z"},
+}}};
+
+constexpr Names<features::DressUpFeature::Kind, 3> kDressUps{{{
+    {features::DressUpFeature::Kind::Fillet, "fillet"},
+    {features::DressUpFeature::Kind::Chamfer, "chamfer"},
+    {features::DressUpFeature::Kind::Shell, "shell"},
 }}};
 
 Json vec2(sketch::Vec2 v) {
@@ -307,6 +322,60 @@ std::unique_ptr<core::Feature> readExtrude(const std::string& id, const std::str
     return std::make_unique<features::ExtrudeFeature>(id, name, p);
 }
 
+Json writeRevolve(const features::RevolveFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["sketch"] = p.sketchId;
+    Json profiles = Json::array();
+    for (const auto& r : p.profiles) {
+        profiles.push(vec2({r.u, r.v}));
+    }
+    j["profiles"] = profiles;
+    j["axis"] = kAxes.name(p.axis);
+    j["axisLine"] = p.axisLine;
+    j["angle"] = p.angle;
+    j["operation"] = kOperations.name(p.operation);
+    return j;
+}
+
+std::unique_ptr<core::Feature> readRevolve(const std::string& id, const std::string& name, const Json& j) {
+    features::RevolveFeature::Params p;
+    p.sketchId = j.at("sketch").string();
+    for (const Json& r : j.at("profiles").items()) {
+        const sketch::Vec2 v = readVec2(r);
+        p.profiles.push_back({v.x, v.y});
+    }
+    p.axis = kAxes.value(j.at("axis").string());
+    p.axisLine = static_cast<int>(j.number("axisLine", -1.0));
+    p.angle = j.at("angle").number();
+    p.operation = kOperations.value(j.at("operation").string());
+    return std::make_unique<features::RevolveFeature>(id, name, p);
+}
+
+Json writeDressUp(const features::DressUpFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["kind"] = kDressUps.name(p.kind);
+    Json refs = Json::array();
+    for (const auto& r : p.refs) {
+        refs.push(vec3(r.x, r.y, r.z));
+    }
+    j["refs"] = refs;
+    j["size"] = p.size;
+    return j;
+}
+
+std::unique_ptr<core::Feature> readDressUp(const std::string& id, const std::string& name, const Json& j) {
+    features::DressUpFeature::Params p;
+    p.kind = kDressUps.value(j.at("kind").string());
+    for (const Json& r : j.at("refs").items()) {
+        const auto v = readVec3(r);
+        p.refs.push_back({v[0], v[1], v[2]});
+    }
+    p.size = j.at("size").number();
+    return std::make_unique<features::DressUpFeature>(id, name, p);
+}
+
 Json writeBox(const features::BoxFeature& f) {
     const auto& p = f.params();
     Json j = Json::object();
@@ -353,6 +422,12 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* e = dynamic_cast<const features::ExtrudeFeature*>(&f)) {
             fj["type"] = "extrude";
             fj["extrude"] = writeExtrude(*e);
+        } else if (const auto* r = dynamic_cast<const features::RevolveFeature*>(&f)) {
+            fj["type"] = "revolve";
+            fj["revolve"] = writeRevolve(*r);
+        } else if (const auto* d = dynamic_cast<const features::DressUpFeature*>(&f)) {
+            fj["type"] = "dressUp";
+            fj["dressUp"] = writeDressUp(*d);
         } else if (const auto* b = dynamic_cast<const features::BoxFeature*>(&f)) {
             fj["type"] = "box";
             fj["box"] = writeBox(*b);
@@ -395,6 +470,10 @@ void designFromJson(const std::string& text, core::Document& document) {
                 f = readSketch(id, name, fj.at("sketch"));
             } else if (type == "extrude") {
                 f = readExtrude(id, name, fj.at("extrude"));
+            } else if (type == "revolve") {
+                f = readRevolve(id, name, fj.at("revolve"));
+            } else if (type == "dressUp") {
+                f = readDressUp(id, name, fj.at("dressUp"));
             } else if (type == "box") {
                 f = readBox(id, name, fj.at("box"));
             } else if (type == "import") {

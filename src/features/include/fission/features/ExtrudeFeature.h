@@ -45,6 +45,8 @@ public:
     // The solid the feature adds or removes, before combining with the body. Used for
     // previews; throws on failure.
     static kernel::Shape buildTool(const SketchFeature& sketch, const Params& params);
+    // The faces of the referenced profiles (each once); throws if one no longer exists.
+    static std::vector<kernel::Shape> profileFaces(const SketchFeature& sketch, const std::vector<ProfileRef>& refs);
 
 protected:
     kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
