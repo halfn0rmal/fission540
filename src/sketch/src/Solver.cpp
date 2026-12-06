@@ -222,6 +222,18 @@ int residuals(const Constraint& k, const Local<T>* A, const Local<T>* B, const L
         return 1;
     }
     case CT::Tangent: {
+        if (k.a.role != Role::Edge || k.b.role != Role::Edge) {
+            // Tangent at an arc's end (the end sits on the line through a coincidence):
+            // the radius to that end is perpendicular to the line. Unlike the distance
+            // form, this stays well-conditioned where the two touch.
+            const bool arcFirst = k.a.role != Role::Edge;
+            const Local<T>* arc = arcFirst ? A : B;
+            const Local<T>* line = arcFirst ? B : A;
+            const P<T> p = pointOf(*arc, arcFirst ? k.a.role : k.b.role);
+            const P<T> d = line->b - line->a;
+            out[0] = dot(p - arc->c, d) / len(d);
+            return 1;
+        }
         const Local<T>* line = A->type == GeomType::Line ? A : (B->type == GeomType::Line ? B : nullptr);
         if (line != nullptr) {
             const Local<T>* circ = line == A ? B : A;
@@ -704,7 +716,7 @@ void fillSides(const Sketch& sketch, Constraint& c) {
         const Vec2 q = p - line.a;
         return sign(d.x * q.y - d.y * q.x);
     };
-    if (c.type == ConstraintType::Tangent) {
+    if (c.type == ConstraintType::Tangent && c.a.role == Role::Edge && c.b.role == Role::Edge) {
         const Geometry& ga = sketch.geometry(c.a.geom);
         const Geometry& gb = sketch.geometry(c.b.geom);
         if (ga.type == GeomType::Line || gb.type == GeomType::Line) {
@@ -763,6 +775,13 @@ bool isValid(const Sketch& s, const Constraint& c) {
     case CT::Angle:
         return isEdge(s, c.a, true, false) && isEdge(s, c.b, true, false) && c.a.geom != c.b.geom && noC;
     case CT::Tangent:
+        if (c.a.role != Role::Edge || c.b.role != Role::Edge) {
+            // At an arc's end: a line edge and the arc's start or end, either order.
+            const Ref end = c.a.role != Role::Edge ? c.a : c.b;
+            const Ref line = c.a.role != Role::Edge ? c.b : c.a;
+            return isPoint(s, end) && s.geometry(end.geom).type == GeomType::Arc && end.role != Role::Center &&
+                   isEdge(s, line, true, false) && end.geom != line.geom && noC;
+        }
         return isEdge(s, c.a, true, true) && isEdge(s, c.b, true, true) && c.a.geom != c.b.geom &&
                (isEdge(s, c.a, false, true) || isEdge(s, c.b, false, true)) && noC;
     case CT::Equal:

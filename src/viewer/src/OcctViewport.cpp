@@ -132,12 +132,12 @@ void OcctViewport::initViewer() {
     // Fusion-like studio lighting: soft ambient fill plus a key light that follows the
     // camera (faces turned towards you are brightest) and a weaker fixed light from above.
     Handle(V3d_AmbientLight) ambient = new V3d_AmbientLight(Quantity_NOC_WHITE);
-    ambient->SetIntensity(0.45f);
+    ambient->SetIntensity(0.34f);
     Handle(V3d_DirectionalLight) key = new V3d_DirectionalLight(V3d_Zneg, Quantity_NOC_WHITE, true);
     key->SetDirection(gp_Dir(-0.3, 0.45, -1.0));
-    key->SetIntensity(0.75f);
+    key->SetIntensity(0.62f);
     Handle(V3d_DirectionalLight) top = new V3d_DirectionalLight(V3d_Zneg, Quantity_NOC_WHITE, false);
-    top->SetIntensity(0.25f);
+    top->SetIntensity(0.18f);
     m_viewer->AddLight(ambient);
     m_viewer->AddLight(key);
     m_viewer->AddLight(top);

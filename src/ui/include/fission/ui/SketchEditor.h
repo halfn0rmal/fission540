@@ -39,6 +39,11 @@ public:
         Trim,
         Extend,
         Project,
+        CenterRectangle,
+        Polygon,
+        Slot,
+        Fillet,
+        Mirror,
     };
 
     SketchEditor(viewer::OcctViewport* viewport, QWidget* dialogParent, kernel::Plane plane,
@@ -140,6 +145,14 @@ private:
                            std::vector<viewer::DisplayItem>& items) const;
     void modifyClick(sketch::Vec2 p); // trim / extend
     void projectClick(sketch::Vec2 p);
+    // Sketch fillet: click a corner, type the radius in the box there, Enter.
+    void filletClick(sketch::Vec2 p);
+    void commitFillet();
+    // Mirror: pick curves (or select them first), then the mirror line.
+    void mirrorClick(sketch::Vec2 p);
+    [[nodiscard]] QString mirrorHint() const;
+    // A value box in the view (dimension value or fillet radius) is taking key presses.
+    [[nodiscard]] bool valueBoxActive() const { return editingDimensionValue() || m_filletCorner.has_value(); }
     // The nearest curve (not a point) within picking distance.
     [[nodiscard]] std::optional<int> edgeAt(sketch::Vec2 p) const;
 
@@ -188,6 +201,14 @@ private:
     sketch::Sketch m_dragBase;
     bool m_dragging = false;
     bool m_leftDown = false;
+
+    // Compound shapes and modify tools.
+    int m_polygonSides = 6;
+    std::optional<double> m_slotLength; // typed before the slot's second centre was placed
+    double m_filletRadius = 2.0;        // remembered between fillets, as in Fusion
+    std::optional<std::pair<sketch::Ref, sketch::Ref>> m_filletCorner;
+    std::vector<int> m_mirrorObjects;
+    bool m_mirrorPickLine = false;
 
     std::vector<sketch::Sketch> m_undo;
     std::vector<sketch::Sketch> m_redo;

@@ -97,6 +97,52 @@ const QHash<QString, Draw>& drawings() {
             dot(p, {5, 24});
             dot(p, {27, 8});
         };
+        d["centerRectangle"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawRect(QRectF(5, 8, 22, 16));
+            p.setPen(pen(kInk, 1.2, Qt::DashLine));
+            p.drawLine(QPointF(5, 24), QPointF(27, 8));
+            dot(p, {16, 16});
+            dot(p, {27, 8});
+        };
+        d["polygon"] = [](QPainter& p) {
+            QPolygonF hex;
+            for (int i = 0; i < 6; ++i) {
+                const double t = std::numbers::pi / 6.0 + i * std::numbers::pi / 3.0;
+                hex << QPointF(16 + 11.5 * std::cos(t), 16 + 11.5 * std::sin(t));
+            }
+            p.setPen(pen(kInk));
+            p.drawPolygon(hex);
+            dot(p, {16, 16});
+            dot(p, hex[0]);
+        };
+        d["slot"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawRoundedRect(QRectF(3, 10, 26, 12), 6, 6);
+            dot(p, {9, 16});
+            dot(p, {23, 16});
+        };
+        d["sketchFillet"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawLine(QPointF(5, 27), QPointF(5, 15));
+            p.drawLine(QPointF(17, 5), QPointF(27, 5));
+            p.setPen(pen(kBlue, 2.4));
+            QPainterPath round;
+            round.moveTo(5, 15);
+            round.quadTo(5, 5, 17, 5);
+            p.drawPath(round);
+            p.setPen(pen(kInk, 1.0, Qt::DashLine));
+            p.drawLine(QPointF(5, 15), QPointF(5, 5));
+            p.drawLine(QPointF(5, 5), QPointF(17, 5));
+        };
+        d["mirror"] = [](QPainter& p) {
+            p.setPen(pen(kOrange, 1.4, Qt::DashLine));
+            p.drawLine(QPointF(16, 3), QPointF(16, 29));
+            p.setPen(pen(kInk, 1.8));
+            p.drawPolygon(QPolygonF{{13, 8}, {13, 24}, {4, 24}});
+            p.setPen(pen(kBlue, 1.8));
+            p.drawPolygon(QPolygonF{{19, 8}, {19, 24}, {28, 24}});
+        };
         d["circle"] = [](QPainter& p) {
             p.setPen(pen(kInk));
             p.drawEllipse(QPointF(16, 16), 10.5, 10.5);

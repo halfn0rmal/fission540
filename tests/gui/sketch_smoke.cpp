@@ -383,6 +383,48 @@ int main(int argc, char* argv[]) {
             ok = false;
         }
     }
+    // The newer sketch tools, on the XY plane beside the part: a centre rectangle with a
+    // filleted corner, a slot and a hexagon, all from typed values.
+    trigger("XY plane (top)");
+    QTest::qWait(400);
+    trigger("Center Rectangle");
+    click(at(-40, 0));
+    hover(window->viewport(), at(-30, 8));
+    typeValues({"30", "20"});
+    trigger("Fillet");
+    click(at(-25, 10));
+    QTest::keyClicks(window->viewport(), "4");
+    QTest::keyClick(window->viewport(), Qt::Key_Return);
+    QTest::qWait(200);
+    trigger("Slot");
+    click(at(-50, 30));
+    click(at(-30, 30));
+    hover(window->viewport(), at(-30, 33));
+    typeValues({"6"});
+    trigger("Polygon");
+    click(at(-40, -30));
+    hover(window->viewport(), at(-34, -30));
+    typeValues({"12"});
+    trigger("Line"); // leave the polygon tool
+    window->viewport()->fitAll();
+    screenshot("7b-sketch-tools");
+    clickFinish();
+    QTest::qWait(300);
+    {
+        const auto& tools = static_cast<const features::SketchFeature&>(w.document().timeline().at(5));
+        int filletArcs = 0;
+        int slotArcs = 0;
+        for (const auto& g : tools.sketch().geometries()) {
+            if (g.type == sketch::GeomType::Arc) {
+                filletArcs += near(g.radius(), 4.0, 1e-6) ? 1 : 0;
+                slotArcs += near(g.radius(), 3.0, 1e-6) ? 1 : 0;
+            }
+        }
+        std::printf("sketch tools: %zu profiles (expected 3), fillet arcs %d (1), slot arcs %d (2)\n",
+                    tools.profiles().size(), filletArcs, slotArcs);
+        ok = ok && tools.profiles().size() == 3 && filletArcs == 1 && slotArcs == 2;
+    }
+
     // Save, reopen, and check the design rebuilds the same.
     const QString file = QDir::temp().filePath("fission540-smoke.f540");
     io::saveDesign(w.document(), file.toStdString());
@@ -392,7 +434,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, cut, 1e-9) && w.document().timeline().size() == 5;
+    ok = ok && near(reopened, cut, 1e-9) && w.document().timeline().size() == 6;
     screenshot("8-reopened");
     QFile::remove(file);
 

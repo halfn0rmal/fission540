@@ -506,6 +506,12 @@ void MainWindow::createSketchToolbar() {
     QAction* dimension = tool(tr("Sketch Dimension"), QKeySequence(Qt::Key_D), SketchEditor::Tool::Dimension, "dimension");
     QAction* trim = tool(tr("Trim"), QKeySequence(Qt::Key_T), SketchEditor::Tool::Trim, "trim");
     QAction* extend = tool(tr("Extend"), QKeySequence(), SketchEditor::Tool::Extend, "extend");
+    QAction* centerRectangle =
+        tool(tr("Center Rectangle"), QKeySequence(), SketchEditor::Tool::CenterRectangle, "centerRectangle");
+    QAction* polygon = tool(tr("Polygon"), QKeySequence(), SketchEditor::Tool::Polygon, "polygon");
+    QAction* slot = tool(tr("Slot"), QKeySequence(), SketchEditor::Tool::Slot, "slot");
+    QAction* sketchFillet = tool(tr("Fillet"), QKeySequence(), SketchEditor::Tool::Fillet, "sketchFillet");
+    QAction* mirror = tool(tr("Mirror"), QKeySequence(), SketchEditor::Tool::Mirror, "mirror");
 
     auto onEditor = [this](auto fn) {
         return [this, fn] {
@@ -558,9 +564,15 @@ void MainWindow::createSketchToolbar() {
     projectMenu->addAction(project);
 
     Ribbon ribbon(m_sketchToolbar, {tr("SOLID"), tr("SKETCH")}, 1);
-    ribbon.group(tr("CREATE"), {line, rectangle, circle, arc, point, project, dimension},
-                 {line, rectangle, circle, arc, point, nullptr, projectMenu->menuAction(), nullptr, dimension});
-    ribbon.group(tr("MODIFY"), {trim, extend, construction}, {trim, extend, nullptr, construction, remove});
+    auto* rectangleMenu = new QMenu(tr("Rectangle"), this);
+    rectangleMenu->setIcon(icon("rectangle"));
+    rectangleMenu->addAction(rectangle);
+    rectangleMenu->addAction(centerRectangle);
+    ribbon.group(tr("CREATE"), {line, rectangle, circle, arc, polygon, slot, mirror, project, dimension},
+                 {line, rectangleMenu->menuAction(), circle, arc, polygon, slot, point, nullptr, mirror, nullptr,
+                  projectMenu->menuAction(), nullptr, dimension});
+    ribbon.group(tr("MODIFY"), {sketchFillet, trim, extend, construction},
+                 {sketchFillet, trim, extend, nullptr, construction, remove});
     ribbon.group(tr("CONSTRAINTS"), constraintActions, constraintActions);
     ribbon.group(tr("FINISH SKETCH"), {finish}, {finish}, "finish");
     ribbon.finish();

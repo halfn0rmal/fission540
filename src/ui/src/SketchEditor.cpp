@@ -2,6 +2,7 @@
 
 #include "fission/features/SketchFeature.h"
 #include "fission/sketch/Edit.h"
+#include "fission/sketch/Shapes.h"
 #include "fission/viewer/OcctViewport.h"
 
 #include <QEvent>
@@ -169,6 +170,20 @@ QString toolHint(SketchEditor::Tool tool, std::size_t clicks) {
         return QObject::tr("Extend: click near the end of a line or arc to extend it to the next curve");
     case T::Project:
         return QObject::tr("Project: click model edges or faces, or curves of other sketches");
+    case T::CenterRectangle:
+        return clicks == 0 ? QObject::tr("Center Rectangle: click the centre")
+                           : QObject::tr("Center Rectangle: click a corner, or type width, Tab, height, Enter");
+    case T::Polygon:
+        return clicks == 0 ? QObject::tr("Polygon: click the centre")
+                           : QObject::tr("Polygon: click a corner, or type the diameter (Tab: number of sides) and Enter");
+    case T::Slot:
+        return clicks == 0   ? QObject::tr("Slot: click the first centre")
+               : clicks == 1 ? QObject::tr("Slot: click the second centre, or type the length and Enter")
+                             : QObject::tr("Slot: click to set the width, or type it and Enter");
+    case T::Fillet:
+        return QObject::tr("Fillet: click a corner where two lines meet");
+    case T::Mirror:
+        return {};
     }
     return {};
 }
@@ -200,11 +215,28 @@ SketchEditor::~SketchEditor() {
 double SketchEditor::pixel() const { return m_viewport->planePixelSize(); }
 
 void SketchEditor::setTool(Tool tool) {
+    m_mirrorObjects.clear();
+    m_mirrorPickLine = false;
+    if (tool == Tool::Mirror) {
+        // Curves selected beforehand are what gets mirrored; next comes the line.
+        for (const Item& item : m_selection) {
+            if (item.kind == Item::Kind::Edge ||
+                (item.kind == Item::Kind::Point && m_sketch.geometry(item.ref.geom).type == GeomType::Point)) {
+                m_mirrorObjects.push_back(item.ref.geom);
+            }
+        }
+        m_mirrorPickLine = !m_mirrorObjects.empty();
+    }
+    if (m_filletCorner) {
+        m_filletCorner.reset();
+        m_fields.clear();
+    }
+    m_slotLength.reset();
     m_tool = tool;
     m_clicks.clear();
     clearDimensionState();
     resetFields();
-    if (tool != Tool::Select) {
+    if (tool != Tool::Select && tool != Tool::Mirror) {
         m_selection.clear();
     }
     emit toolChanged(tool);
@@ -214,6 +246,17 @@ void SketchEditor::setTool(Tool tool) {
 }
 
 void SketchEditor::cancel() {
+    if (m_filletCorner || !m_mirrorObjects.empty()) {
+        m_filletCorner.reset();
+        m_fields.clear();
+        m_mirrorObjects.clear();
+        m_mirrorPickLine = false;
+        m_selection.clear();
+        refresh();
+        refreshPreview();
+        updateStatus();
+        return;
+    }
     if (!m_clicks.empty() || m_dimensionFirst || editingDimensionValue()) {
         m_clicks.clear();
         clearDimensionState();
@@ -290,7 +333,9 @@ void SketchEditor::sketchChanged() {
 
 void SketchEditor::updateStatus() {
     QString text = m_tool == Tool::Dimension || editingDimensionValue() ? dimensionHint()
-                                                                         : toolHint(m_tool, m_clicks.size());
+                   : m_tool == Tool::Mirror                              ? mirrorHint()
+                   : m_filletCorner ? tr("Fillet: type the radius and press Enter (or click elsewhere); Esc cancels")
+                                    : toolHint(m_tool, m_clicks.size());
     const int dof = m_analysis.degreesOfFreedom;
     text += "    ";
     text += dof == 0 ? tr("Fully constrained") : tr("%n degree(s) of freedom left", nullptr, dof);
@@ -403,7 +448,7 @@ void SketchEditor::onPressed(QPointF uv, Qt::MouseButton button, Qt::KeyboardMod
     const Vec2 p{uv.x(), uv.y()};
     m_cursor = p;
     if (button == Qt::RightButton) {
-        if (!m_clicks.empty() || m_dimensionFirst || editingDimensionValue()) {
+        if (!m_clicks.empty() || m_dimensionFirst || valueBoxActive() || !m_mirrorObjects.empty()) {
             cancel(); // ends the line chain, shape or dimension in progress
         } else {
             emit contextMenuRequested();
@@ -428,6 +473,12 @@ void SketchEditor::onPressed(QPointF uv, Qt::MouseButton button, Qt::KeyboardMod
         break;
     case Tool::Project:
         projectClick(p);
+        break;
+    case Tool::Fillet:
+        filletClick(p);
+        break;
+    case Tool::Mirror:
+        mirrorClick(p);
         break;
     default:
         drawClick(p);
@@ -829,9 +880,218 @@ void SketchEditor::drawClick(Vec2 p, bool typed) {
         sketchChanged();
         return;
     }
+    case Tool::CenterRectangle: {
+        if (m_clicks.empty()) {
+            m_clicks.push_back(s);
+            resetFields();
+            refreshPreview();
+            updateStatus();
+            return;
+        }
+        const Snap centre = m_clicks.front();
+        if (overridden) {
+            s = Snap{applyTyped(s.pos), {}, {}};
+        }
+        if (std::abs(s.pos.x - centre.pos.x) < 2.0 * pixel() || std::abs(s.pos.y - centre.pos.y) < 2.0 * pixel()) {
+            return;
+        }
+        pushUndo();
+        const sketch::RectangleShape r = sketch::addCenterRectangle(m_sketch, centre.pos, s.pos);
+        constrainToSnap({r.centre, Role::Start}, centre);
+        constrainToSnap({r.lines[1], Role::End}, s);
+        if (value0) {
+            addTypedDimension(ConstraintType::Distance, {r.lines[0], Role::Edge}, *value0);
+        }
+        if (value1) {
+            addTypedDimension(ConstraintType::Distance, {r.lines[1], Role::Edge}, *value1);
+        }
+        m_clicks.clear();
+        resetFields();
+        sketchChanged();
+        return;
+    }
+    case Tool::Polygon: {
+        if (m_clicks.empty()) {
+            m_clicks.push_back(s);
+            resetFields();
+            refreshPreview();
+            updateStatus();
+            return;
+        }
+        const Snap centre = m_clicks.front();
+        if (value1) {
+            m_polygonSides = std::clamp(static_cast<int>(std::lround(*value1)), 3, 64);
+        }
+        if (overridden) {
+            s = Snap{applyTyped(s.pos), {}, {}};
+        }
+        if (sketch::length(s.pos - centre.pos) < 2.0 * pixel()) {
+            return;
+        }
+        pushUndo();
+        const sketch::PolygonShape poly = sketch::addPolygon(m_sketch, centre.pos, s.pos, m_polygonSides);
+        constrainToSnap({poly.circle, Role::Center}, centre);
+        constrainToSnap({poly.lines.front(), Role::Start}, s);
+        if (value0) {
+            addTypedDimension(ConstraintType::Diameter, {poly.circle, Role::Edge}, *value0);
+        }
+        m_clicks.clear();
+        resetFields();
+        sketchChanged();
+        return;
+    }
+    case Tool::Slot: {
+        if (m_clicks.empty()) {
+            m_clicks.push_back(s);
+            resetFields();
+            refreshPreview();
+            updateStatus();
+            return;
+        }
+        if (m_clicks.size() == 1) {
+            if (overridden) {
+                s = Snap{applyTyped(s.pos), {}, {}};
+            }
+            if (sketch::length(s.pos - m_clicks.front().pos) < 2.0 * pixel()) {
+                return;
+            }
+            m_slotLength = value0;
+            m_clicks.push_back(s);
+            resetFields();
+            refreshPreview();
+            updateStatus();
+            return;
+        }
+        const Vec2 a = m_clicks[0].pos;
+        const Vec2 b = m_clicks[1].pos;
+        const double width = value0 ? std::abs(*value0) : 2.0 * std::abs(cross(normalised(b - a), s.pos - a));
+        if (width < 2.0 * pixel()) {
+            return;
+        }
+        pushUndo();
+        const sketch::SlotShape slot = sketch::addSlot(m_sketch, a, b, width);
+        constrainToSnap({slot.arcs[0], Role::Center}, m_clicks[0]);
+        constrainToSnap({slot.arcs[1], Role::Center}, m_clicks[1]);
+        if (m_slotLength) {
+            addTypedDimension(ConstraintType::Distance, {slot.axis, Role::Edge}, *m_slotLength);
+        }
+        if (value0) {
+            Constraint w;
+            w.type = ConstraintType::Distance;
+            w.a = {slot.lines[0], Role::Edge};
+            w.b = {slot.lines[1], Role::Edge};
+            w.value = width;
+            if (sketch::addConstraint(m_sketch, w) != sketch::AddStatus::Added) {
+                w.driving = false;
+                sketch::addConstraint(m_sketch, w);
+            }
+        }
+        m_slotLength.reset();
+        m_clicks.clear();
+        resetFields();
+        sketchChanged();
+        return;
+    }
     default:
         return;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Sketch fillet and mirror
+
+void SketchEditor::filletClick(Vec2 p) {
+    if (m_filletCorner) {
+        commitFillet(); // clicking away accepts, as with dimensions
+        return;
+    }
+    const auto corner = sketch::lineCorner(m_sketch, p, kPointPickPx * pixel());
+    if (!corner) {
+        emit statusChanged(tr("Click a corner where two lines meet"));
+        return;
+    }
+    m_filletCorner = corner;
+    m_fields = {{tr("Radius"), formatLength(m_filletRadius), false}};
+    m_activeField = 0;
+    refreshPreview();
+    updateStatus();
+}
+
+void SketchEditor::commitFillet() {
+    if (!m_filletCorner) {
+        return;
+    }
+    const double radius = fieldValue(0) ? std::abs(*fieldValue(0)) : m_filletRadius;
+    sketch::Sketch trial = m_sketch;
+    if (!sketch::filletCorner(trial, m_filletCorner->first, m_filletCorner->second, radius)) {
+        emit statusChanged(tr("A %1 mm radius does not fit that corner; type a smaller one or press Esc")
+                               .arg(formatLength(radius)));
+        return;
+    }
+    pushUndo();
+    m_sketch = std::move(trial);
+    m_filletRadius = radius;
+    m_filletCorner.reset();
+    m_fields.clear();
+    m_selection.clear();
+    sketchChanged();
+}
+
+void SketchEditor::mirrorClick(Vec2 p) {
+    const auto hit = hitTest(p);
+    if (!hit || hit->kind == Item::Kind::Constraint) {
+        return;
+    }
+    const int g = hit->ref.geom;
+    const sketch::Geometry& geo = m_sketch.geometry(g);
+    const bool isLine = hit->kind == Item::Kind::Edge && geo.type == GeomType::Line;
+    const bool inSet = std::find(m_mirrorObjects.begin(), m_mirrorObjects.end(), g) != m_mirrorObjects.end();
+    // The mirror line: once asked for, or straight away for a construction line.
+    if (isLine && !inSet && !m_mirrorObjects.empty() && (m_mirrorPickLine || geo.construction)) {
+        pushUndo();
+        const auto created = sketch::mirror(m_sketch, m_mirrorObjects, g);
+        if (created.empty()) {
+            m_undo.pop_back();
+            emit statusChanged(tr("Nothing to mirror"));
+            return;
+        }
+        m_mirrorObjects.clear();
+        m_mirrorPickLine = false;
+        m_selection.clear();
+        sketchChanged();
+        emit statusChanged(tr("Mirrored %n item(s)", nullptr, static_cast<int>(created.size())));
+        return;
+    }
+    if (m_mirrorPickLine) {
+        emit statusChanged(tr("Click a line to mirror across"));
+        return;
+    }
+    if (hit->kind == Item::Kind::Point && geo.type != GeomType::Point) {
+        return; // the ends of curves come along with their curves
+    }
+    if (inSet) {
+        std::erase(m_mirrorObjects, g);
+    } else {
+        m_mirrorObjects.push_back(g);
+    }
+    m_selection.clear();
+    for (int o : m_mirrorObjects) {
+        const bool point = m_sketch.geometry(o).type == GeomType::Point;
+        m_selection.push_back(Item{point ? Item::Kind::Point : Item::Kind::Edge, {o, point ? Role::Start : Role::Edge}, -1});
+    }
+    refresh();
+    updateStatus();
+}
+
+QString SketchEditor::mirrorHint() const {
+    if (m_mirrorPickLine) {
+        return tr("Mirror: click the mirror line (Esc to start again)");
+    }
+    if (m_mirrorObjects.empty()) {
+        return tr("Mirror: click the curves to mirror");
+    }
+    return tr("Mirror: %n picked; click more, or press Enter and click the mirror line (or click a construction line)",
+              nullptr, static_cast<int>(m_mirrorObjects.size()));
 }
 
 // ---------------------------------------------------------------------------
@@ -852,6 +1112,15 @@ void SketchEditor::resetFields() {
         break;
     case Tool::Circle:
         m_fields = {{tr("Diameter"), {}, false}};
+        break;
+    case Tool::CenterRectangle:
+        m_fields = {{tr("Width"), {}, false}, {tr("Height"), {}, false}};
+        break;
+    case Tool::Polygon:
+        m_fields = {{tr("Diameter"), {}, false}, {tr("Sides"), {}, false}};
+        break;
+    case Tool::Slot:
+        m_fields = {{m_clicks.size() == 1 ? tr("Length") : tr("Width"), {}, false}};
         break;
     default:
         break;
@@ -909,6 +1178,36 @@ Vec2 SketchEditor::applyTyped(Vec2 cursor) const {
         }
         return a + Vec2{dx, dy};
     }
+    case Tool::CenterRectangle: {
+        const Vec2 c = m_clicks.front().pos;
+        double dx = cursor.x - c.x;
+        double dy = cursor.y - c.y;
+        if (v0) {
+            dx = std::copysign(std::abs(*v0) / 2.0, dx == 0.0 ? 1.0 : dx);
+        }
+        if (v1) {
+            dy = std::copysign(std::abs(*v1) / 2.0, dy == 0.0 ? 1.0 : dy);
+        }
+        return c + Vec2{dx, dy};
+    }
+    case Tool::Polygon: {
+        const Vec2 c = m_clicks.front().pos;
+        if (!v0) {
+            return cursor;
+        }
+        Vec2 dir = cursor - c;
+        dir = sketch::length(dir) > 0.0 ? normalised(dir) : Vec2{1.0, 0.0};
+        return c + dir * (std::abs(*v0) / 2.0);
+    }
+    case Tool::Slot: {
+        if (m_clicks.size() != 1 || !v0) {
+            return cursor;
+        }
+        const Vec2 a = m_clicks.front().pos;
+        Vec2 dir = cursor - a;
+        dir = sketch::length(dir) > 0.0 ? normalised(dir) : Vec2{1.0, 0.0};
+        return a + dir * std::abs(*v0);
+    }
     case Tool::Circle: {
         const Vec2 c = m_clicks.front().pos;
         if (!v0) {
@@ -936,7 +1235,14 @@ void SketchEditor::addTypedDimension(ConstraintType type, Ref a, double value) {
 }
 
 bool SketchEditor::handleKey(int key, const QString& text) {
-    if (editingDimensionValue() && !m_fields.empty()) {
+    if (m_tool == Tool::Mirror && (key == Qt::Key_Return || key == Qt::Key_Enter)) {
+        if (!m_mirrorObjects.empty()) {
+            m_mirrorPickLine = true;
+            updateStatus();
+        }
+        return true;
+    }
+    if (valueBoxActive() && !m_fields.empty()) {
         // The value box of a dimension being placed or edited: the shown value is
         // selected, so the first key replaces it.
         Field& f = m_fields.front();
@@ -953,7 +1259,11 @@ bool SketchEditor::handleKey(int key, const QString& text) {
                 f.text.chop(1);
             }
         } else if (key == Qt::Key_Return || key == Qt::Key_Enter) {
-            commitDimension();
+            if (m_filletCorner) {
+                commitFillet();
+            } else {
+                commitDimension();
+            }
             return true;
         } else if (key == Qt::Key_Escape) {
             cancel();
@@ -1473,7 +1783,26 @@ void SketchEditor::applyConstraint(ConstraintType type) {
     case ConstraintType::Tangent:
     case ConstraintType::Concentric:
         if (edges.size() == 2 && points.empty()) {
-            toAdd.push_back(make(type, edges[0], edges[1]));
+            Constraint c = make(type, edges[0], edges[1]);
+            if (type == ConstraintType::Tangent) {
+                // A line and an arc that meet at the arc's end: tangent at that end.
+                const auto& ga = m_sketch.geometry(edges[0].geom);
+                const auto& gb = m_sketch.geometry(edges[1].geom);
+                const bool lineArc = ga.type == GeomType::Line && gb.type == GeomType::Arc;
+                const bool arcLine = ga.type == GeomType::Arc && gb.type == GeomType::Line;
+                if (lineArc || arcLine) {
+                    const Ref line = lineArc ? edges[0] : edges[1];
+                    const Ref arc = lineArc ? edges[1] : edges[0];
+                    const auto& gl = m_sketch.geometry(line.geom);
+                    for (Role end : {Role::Start, Role::End}) {
+                        const Vec2 e = m_sketch.point({arc.geom, end});
+                        if (sketch::length(e - gl.a) < 1e-6 || sketch::length(e - gl.b) < 1e-6) {
+                            c = make(type, line, {arc.geom, end});
+                        }
+                    }
+                }
+            }
+            toAdd.push_back(c);
         }
         need = tr("Select two curves");
         break;
@@ -1809,9 +2138,75 @@ void SketchEditor::refreshPreview() {
                 hint = "R" + formatLength(c.r) + " mm";
             }
             break;
+        case Tool::CenterRectangle: {
+            const Vec2 b = applyTyped(s.pos);
+            const Vec2 c0 = a - (b - a);
+            line(c0, {b.x, c0.y});
+            line({b.x, c0.y}, b);
+            line(b, {c0.x, b.y});
+            line({c0.x, b.y}, c0);
+            const double below = (b.y >= a.y ? -1.0 : 1.0) * 20.0 * px;
+            const double beside = (b.x >= a.x ? 1.0 : -1.0) * 55.0 * px;
+            field(0, 2.0 * std::abs(b.x - a.x), " mm", {a.x, c0.y + below});
+            field(1, 2.0 * std::abs(b.y - a.y), " mm", {b.x + beside, a.y});
+            break;
+        }
+        case Tool::Polygon: {
+            const Vec2 v = applyTyped(s.pos);
+            const double r = sketch::length(v - a);
+            if (r > 0.0) {
+                const auto sides = fieldValue(1) ? std::clamp(static_cast<int>(std::lround(*fieldValue(1))), 3, 64)
+                                                 : m_polygonSides;
+                const double t0 = std::atan2(v.y - a.y, v.x - a.x);
+                for (int i = 0; i < sides; ++i) {
+                    const double t1 = t0 + 2.0 * std::numbers::pi * i / sides;
+                    const double t2 = t0 + 2.0 * std::numbers::pi * (i + 1) / sides;
+                    line(a + Vec2{std::cos(t1), std::sin(t1)} * r, a + Vec2{std::cos(t2), std::sin(t2)} * r);
+                }
+                field(0, 2.0 * r, " mm", a + Vec2{0.0, r + 20.0 * px});
+                field(1, sides, QString(), a - Vec2{0.0, r + 20.0 * px});
+            }
+            break;
+        }
+        case Tool::Slot: {
+            if (m_clicks.size() == 1) {
+                const Vec2 b = applyTyped(s.pos);
+                line(a, b);
+                field(0, sketch::length(b - a), " mm", (a + b) * 0.5 + leftNormal(b - a) * (22.0 * px));
+                break;
+            }
+            const Vec2 b = m_clicks[1].pos;
+            const auto typedWidth = fieldValue(0);
+            const double width =
+                typedWidth ? std::abs(*typedWidth) : 2.0 * std::abs(cross(normalised(b - a), s.pos - a));
+            if (width > 1e-9) {
+                sketch::Sketch temp;
+                const sketch::SlotShape slot = sketch::addSlot(temp, a, b, width);
+                for (int g : {slot.arcs[0], slot.arcs[1], slot.lines[0], slot.lines[1]}) {
+                    add(features::SketchFeature::toPlanarCurve(temp.geometry(g)));
+                }
+            }
+            field(0, width, " mm", b + normalised(b - a) * (width / 2.0 + 30.0 * px));
+            break;
+        }
         default:
             break;
         }
+    }
+    // Sketch fillet: the arc it would make, and the radius box at the corner.
+    if (m_filletCorner && !m_fields.empty()) {
+        const double radius = fieldValue(0) ? std::abs(*fieldValue(0)) : m_filletRadius;
+        sketch::Sketch trial = m_sketch;
+        if (const auto arc = sketch::filletCorner(trial, m_filletCorner->first, m_filletCorner->second, radius)) {
+            add(features::SketchFeature::toPlanarCurve(trial.geometry(*arc)));
+        }
+        const Vec2 at = m_sketch.point(m_filletCorner->first);
+        const Field& f = m_fields.front();
+        viewer::DisplayLabel label;
+        label.position = m_plane.toWorld(at.x + 26.0 * px, at.y + 18.0 * px);
+        label.text = "[ R" + f.text + (f.typed ? "_" : "") + " ]";
+        label.color = kSelected;
+        labels.push_back(label);
     }
     // Dimensions: the value box of one being placed or edited, or a preview that follows
     // the cursor once something is picked.
@@ -1849,7 +2244,9 @@ void SketchEditor::refreshPreview() {
         }
     }
     // Snap marker.
-    if (m_tool != Tool::Select && m_tool != Tool::Dimension && (s.point.valid() || s.edge.valid())) {
+    const bool drawing = m_tool != Tool::Select && m_tool != Tool::Dimension && m_tool != Tool::Fillet &&
+                         m_tool != Tool::Mirror && m_tool != Tool::Trim && m_tool != Tool::Extend;
+    if (drawing && (s.point.valid() || s.edge.valid())) {
         DisplayItem marker;
         marker.shape = kernel::makeVertex(m_plane.toWorld(s.pos.x, s.pos.y));
         marker.style.color = s.point.valid() ? kSelected : kHover;
