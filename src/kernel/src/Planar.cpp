@@ -38,6 +38,12 @@
 
 #include <algorithm>
 #include <GeomAPI_Interpolate.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepOffsetAPI_MakeOffset.hxx>
+#include <BRep_Builder.hxx>
+#include <LocOpe_DPrism.hxx>
+#include <ShapeFix_Face.hxx>
+#include <gp_Pln.hxx>
 #include <TColgp_HArray1OfPnt.hxx>
 
 #include <cmath>
@@ -597,6 +603,126 @@ Shape extrude(const std::vector<Shape>& faces, const Vec3& direction, double fro
         return unifyFaces(occt::wrap(fuse.Shape()));
     } catch (const Standard_Failure& e) {
         throw KernelError(std::string("extrude: ") + e.GetMessageString());
+    }
+}
+
+namespace {
+
+// A prism of one face narrowing by `angle` (> 0) from its plane up to `height` along
+// `dir` (a unit vector along the face's plane normal, either way). Corners stay sharp.
+TopoDS_Shape narrowingPrism(const TopoDS_Face& face, const gp_Dir& dir, double height, double angle) {
+    if (height < 1e-3) {
+        // OCCT's drafted prism falls over (it can crash) on slivers.
+        throw KernelError("extrude: too short to taper");
+    }
+    // LocOpe_DPrism grows along the surface normal, measuring along the slanted sides.
+    const gp_Pln pln = BRepAdaptor_Surface(face).Plane();
+    const bool along = pln.Axis().Direction().Dot(dir) > 0.0;
+    LocOpe_DPrism prism(face, height / std::cos(angle), angle);
+    TopoDS_Shape solid = prism.Shape();
+    if (solid.IsNull()) {
+        throw KernelError("extrude: the taper could not be made");
+    }
+    if (!along) {
+        gp_Trsf flip;
+        flip.SetMirror(gp_Ax2(pln.Location(), pln.Axis().Direction()));
+        solid = BRepBuilderAPI_Transform(solid, flip, true).Shape();
+    }
+    return solid;
+}
+
+// Drafted by `taper` (negative narrows). A widening one is made as the narrowing prism
+// of the far end coming back, so its corners stay sharp too.
+TopoDS_Shape draftedPrism(const TopoDS_Face& face, const gp_Dir& dir, double height, double taper) {
+    if (taper < 0.0) {
+        return narrowingPrism(face, dir, height, -taper);
+    }
+    const Shape grown = offsetFace(occt::wrap(face), height * std::tan(taper));
+    gp_Trsf move;
+    move.SetTranslation(gp_Vec(dir) * height);
+    const TopoDS_Face far = TopoDS::Face(BRepBuilderAPI_Transform(occt::native(grown), move, true).Shape());
+    return narrowingPrism(far, dir.Reversed(), height, taper);
+}
+
+} // namespace
+
+Shape extrudeTapered(const std::vector<Shape>& faces, const Vec3& direction, double from, double to, double taper) {
+    if (std::abs(taper) < 1e-12) {
+        return extrude(faces, direction, from, to);
+    }
+    if (faces.empty()) {
+        throw KernelError("extrude: no profiles");
+    }
+    if (!(to - from > kTolerance)) {
+        throw KernelError("extrude: distance must not be zero");
+    }
+    if (std::abs(taper) >= std::numbers::pi / 2.0 - 1e-6) {
+        throw KernelError("extrude: the taper must be less than 90 degrees");
+    }
+    try {
+        const gp_Dir dir = toDir(direction);
+        TopTools_ListOfShape pieces;
+        for (const Shape& f : faces) {
+            const TopoDS_Face face = TopoDS::Face(occt::native(f));
+            // The taper starts at the sketch plane and runs out to each side.
+            if (to > kTolerance) {
+                pieces.Append(draftedPrism(face, dir, to, taper));
+            }
+            if (from < -kTolerance) {
+                pieces.Append(draftedPrism(face, dir.Reversed(), -from, taper));
+            }
+            if (from > kTolerance || to < -kTolerance) {
+                throw KernelError("extrude: a tapered extrude starts at the sketch plane");
+            }
+        }
+        if (pieces.Size() == 1) {
+            return occt::wrap(pieces.First());
+        }
+        TopTools_ListOfShape args;
+        args.Append(pieces.First());
+        TopTools_ListOfShape tools = pieces;
+        tools.RemoveFirst();
+        BRepAlgoAPI_Fuse fuse;
+        fuse.SetArguments(args);
+        fuse.SetTools(tools);
+        fuse.Build();
+        if (!fuse.IsDone() || fuse.HasErrors()) {
+            throw KernelError("extrude: could not merge the tapered pieces");
+        }
+        return unifyFaces(occt::wrap(fuse.Shape()));
+    } catch (const Standard_Failure& e) {
+        throw KernelError(std::string("extrude: ") + e.GetMessageString());
+    }
+}
+
+Shape offsetFace(const Shape& face, double distance) {
+    if (std::abs(distance) < kTolerance) {
+        return face;
+    }
+    try {
+        const TopoDS_Face f = TopoDS::Face(occt::native(face));
+        BRepOffsetAPI_MakeOffset make(f, GeomAbs_Intersection);
+        make.Perform(distance);
+        if (!make.IsDone()) {
+            throw KernelError("The offset could not be made");
+        }
+        TopoDS_Face out;
+        BRep_Builder builder;
+        builder.MakeFace(out, BRep_Tool::Surface(f), kTolerance);
+        int wires = 0;
+        for (TopExp_Explorer ex(make.Shape(), TopAbs_WIRE); ex.More(); ex.Next()) {
+            builder.Add(out, ex.Current());
+            ++wires;
+        }
+        if (wires == 0) {
+            throw KernelError("The wall is thicker than the profile");
+        }
+        ShapeFix_Face fix(out);
+        fix.FixOrientation();
+        fix.Perform();
+        return occt::wrap(fix.Face());
+    } catch (const Standard_Failure& e) {
+        throw KernelError(std::string("offset: ") + e.GetMessageString());
     }
 }
 

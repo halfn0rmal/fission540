@@ -38,7 +38,7 @@ public:
     [[nodiscard]] const Params& params() const { return m_params; }
     void setParams(Params params) { m_params = std::move(params); }
 
-    [[nodiscard]] kernel::Shape tool(const core::ComputeContext& context) const override;
+    [[nodiscard]] kernel::Shape tool(const core::ComputeContext& context, const kernel::Shape& body) const override;
     [[nodiscard]] BodyOperation operation() const override { return BodyOperation::Cut; }
 
     // The hole positions a sketch offers (its points), and the tool for given params.

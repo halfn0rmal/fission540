@@ -50,7 +50,7 @@ kernel::Shape HoleFeature::buildTool(const SketchFeature& sketch, const Params& 
     return kernel::fuseAll(tools);
 }
 
-kernel::Shape HoleFeature::tool(const core::ComputeContext& context) const {
+kernel::Shape HoleFeature::tool(const core::ComputeContext& context, const kernel::Shape& /*body*/) const {
     const auto* sketch = dynamic_cast<const SketchFeature*>(context.earlier(m_params.sketchId));
     if (sketch == nullptr) {
         throw kernel::KernelError("Its sketch is missing, suppressed or later in the timeline");

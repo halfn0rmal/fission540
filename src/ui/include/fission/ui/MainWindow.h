@@ -166,6 +166,7 @@ private:
     ExtrudePanel* m_extrudePanel = nullptr;
     std::string m_extrudeFeatureId; // empty when creating
     features::ExtrudeFeature::Params m_extrudeParams;
+    bool m_extrudePicksTarget = false; // To Object: clicks pick the face or plane
 
     // Revolve / Fillet / Chamfer / Shell being created or edited. Revolve picks profiles
     // through m_extrudeParams.sketchId / .profiles, like Extrude.

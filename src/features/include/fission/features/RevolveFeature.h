@@ -37,7 +37,7 @@ public:
 
     static kernel::Shape buildTool(const SketchFeature& sketch, const Params& params);
 
-    [[nodiscard]] kernel::Shape tool(const core::ComputeContext& context) const override;
+    [[nodiscard]] kernel::Shape tool(const core::ComputeContext& context, const kernel::Shape& body) const override;
     [[nodiscard]] BodyOperation operation() const override { return m_params.operation; }
 
 private:

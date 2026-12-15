@@ -1090,10 +1090,10 @@ void MainWindow::startExtrude(const std::string& editFeatureId) {
                 m_extrudeParams.profiles = {{latest->profiles()[0].u, latest->profiles()[0].v}};
             }
         } else {
-            m_extrudeParams.extent = defaults.extent;
-            m_extrudeParams.distance = defaults.distance;
-            m_extrudeParams.distance2 = defaults.distance2;
-            m_extrudeParams.operation = defaults.operation;
+            ExtrudeFeature::Params fresh = defaults;
+            fresh.sketchId = m_extrudeParams.sketchId;
+            fresh.profiles = m_extrudeParams.profiles;
+            m_extrudeParams = fresh;
         }
     }
 
@@ -1120,6 +1120,7 @@ void MainWindow::finishExtrude(bool accepted) {
     }
     ExtrudePanel* panel = m_extrudePanel;
     m_extrudePanel = nullptr;
+    m_extrudePicksTarget = false;
     panel->applyTo(m_extrudeParams);
     panel->hide();
     panel->deleteLater();
@@ -2389,6 +2390,24 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
         }
         return;
     }
+    if (m_extrudePanel != nullptr && m_extrudePicksTarget && pick) {
+        if (pick->layer == "body" && pick->point && !pick->face.isNull()) {
+            if (!kernel::planeOfFace(pick->face)) {
+                statusBar()->showMessage(tr("Extrude To Object needs a flat face"), 4000);
+                return;
+            }
+            m_extrudeParams.toFace = kernel::pointOnFace(pick->face, *pick->point);
+            m_extrudeParams.toPlaneId.clear();
+            updateExtrudePreview();
+            return;
+        }
+        if (pick->layer == "construction" && pick->tag >= 0 && pick->tag < static_cast<int>(m_constructionIds.size())) {
+            m_extrudeParams.toPlaneId = m_constructionIds[static_cast<std::size_t>(pick->tag)];
+            m_extrudeParams.toFace.reset();
+            updateExtrudePreview();
+            return;
+        }
+    }
     if (!pick || pick->layer != "profiles" || pick->tag < 0 ||
         pick->tag >= static_cast<int>(m_profileTable.size())) {
         return;
@@ -2428,6 +2447,24 @@ void MainWindow::updateExtrudePreview() {
     }
     m_extrudePanel->applyTo(m_extrudeParams);
     m_extrudePanel->setProfileCount(static_cast<int>(m_extrudeParams.profiles.size()));
+    {
+        // To Object: faces and construction planes become clickable targets.
+        const bool toObject = m_extrudeParams.extentType == ExtrudeFeature::ExtentType::ToObject;
+        if (toObject != m_extrudePicksTarget) {
+            m_extrudePicksTarget = toObject;
+            m_viewport->setBody(m_document.body(), toObject);
+            refreshSketchDisplay();
+        }
+        QString target;
+        if (!m_extrudeParams.toPlaneId.empty()) {
+            if (const core::Feature* f = m_document.timeline().find(m_extrudeParams.toPlaneId)) {
+                target = QString::fromStdString(f->name());
+            }
+        } else if (m_extrudeParams.toFace) {
+            target = tr("Face");
+        }
+        m_extrudePanel->setTarget(target);
+    }
     const auto* sketch = dynamic_cast<const SketchFeature*>(m_document.timeline().find(m_extrudeParams.sketchId));
     if (sketch == nullptr || m_extrudeParams.profiles.empty()) {
         m_viewport->clearLayer("preview");
@@ -2436,7 +2473,8 @@ void MainWindow::updateExtrudePreview() {
     }
     try {
         viewer::DisplayItem item;
-        item.shape = ExtrudeFeature::buildTool(*sketch, m_extrudeParams);
+        const TimelineContext context(m_document.timeline());
+        item.shape = ExtrudeFeature::buildTool(*sketch, m_extrudeParams, m_document.body(), &context);
         item.style.shaded = true;
         item.style.transparency = 0.45;
         item.style.color = m_extrudeParams.operation == features::BodyOperation::Cut ? QColor(220, 60, 60)
@@ -2537,7 +2575,8 @@ void MainWindow::refreshSketchDisplay() {
     // Construction planes: translucent orange, like Fusion's; clickable while choosing a plane.
     std::vector<viewer::DisplayItem> planes;
     m_constructionIds.clear();
-    const bool choosing = m_pickingPlane || m_command == Command::Plane || m_command == Command::Mirror;
+    const bool choosing = m_pickingPlane || m_command == Command::Plane || m_command == Command::Mirror ||
+                          (m_extrudePanel != nullptr && m_extrudePicksTarget);
     const double size = std::max(20.0, kernel::boundingSize(m_document.body()) * 0.45);
     for (std::size_t i = 0; i < timeline.marker() && i < timeline.size(); ++i) {
         const auto* plane = dynamic_cast<const ConstructionPlaneFeature*>(&timeline.at(i));

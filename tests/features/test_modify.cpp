@@ -263,3 +263,96 @@ TEST_CASE("A sketch on an offset plane follows the plane", "[plane]") {
     copy.recompute();
     CHECK_THAT(static_cast<const features::SketchFeature&>(copy.timeline().at(1)).plane().origin.z, WithinRel(30.0, 1e-12));
 }
+
+namespace {
+
+// A 20 x 10 rectangle sketch on XY, and an extrude of it with `p` (sketch and profile set).
+double extrudeVolume(features::ExtrudeFeature::Params p, double w = 20.0, double h = 10.0) {
+    core::Document doc;
+    sketch::Sketch s;
+    s.addLine({0, 0}, {w, 0});
+    s.addLine({w, 0}, {w, h});
+    s.addLine({w, h}, {0, h});
+    s.addLine({0, h}, {0, 0});
+    auto sk = std::make_unique<features::SketchFeature>("s", "Sketch1", kernel::Plane::xy(), "XY");
+    sk->setSketch(s);
+    doc.timeline().insert(std::move(sk));
+    p.sketchId = "s";
+    p.profiles = {{w / 2.0, h / 2.0}};
+    doc.timeline().insert(std::make_unique<features::ExtrudeFeature>("e", "Extrude1", p));
+    doc.recompute();
+    INFO(doc.timeline().at(1).errorMessage());
+    REQUIRE(doc.timeline().at(1).state() == core::FeatureState::Ok);
+    return kernel::volume(doc.body());
+}
+
+} // namespace
+
+TEST_CASE("Extrude taper: negative narrows, positive widens", "[modify][extrude]") {
+    features::ExtrudeFeature::Params p;
+    p.distance = 5.0;
+    p.taper = -10.0;
+    const double k = 5.0 * std::tan(10.0 * pi / 180.0);
+    auto frustum = [](double a0, double b0, double a1, double b1, double h) {
+        // A prismatoid with rectangular ends: h/6 (A0 + 4 Am + A1).
+        return h / 6.0 * (a0 * b0 + 4.0 * ((a0 + a1) / 2.0) * ((b0 + b1) / 2.0) + a1 * b1);
+    };
+    CHECK_THAT(extrudeVolume(p), WithinRel(frustum(20, 10, 20 - 2 * k, 10 - 2 * k, 5), 1e-6));
+    p.taper = 10.0;
+    CHECK_THAT(extrudeVolume(p), WithinRel(frustum(20, 10, 20 + 2 * k, 10 + 2 * k, 5), 1e-6));
+    p.extent = features::ExtrudeFeature::Extent::Symmetric;
+    CHECK_THAT(extrudeVolume(p), WithinRel(2.0 * frustum(20, 10, 20 + 2 * k, 10 + 2 * k, 5), 1e-6));
+}
+
+TEST_CASE("Thin extrude: walls inside, outside or centred on the profile", "[modify][extrude]") {
+    features::ExtrudeFeature::Params p;
+    p.distance = 5.0;
+    p.thin = true;
+    p.thickness = 1.0;
+    p.thinSide = features::ExtrudeFeature::ThinSide::Inside;
+    CHECK_THAT(extrudeVolume(p), WithinRel((200.0 - 18.0 * 8.0) * 5.0, 1e-6));
+    p.thinSide = features::ExtrudeFeature::ThinSide::Outside;
+    CHECK_THAT(extrudeVolume(p), WithinRel((22.0 * 12.0 - 200.0) * 5.0, 1e-6));
+    p.thinSide = features::ExtrudeFeature::ThinSide::Center;
+    CHECK_THAT(extrudeVolume(p), WithinRel((21.0 * 11.0 - 19.0 * 9.0) * 5.0, 1e-6));
+}
+
+TEST_CASE("Extrude To Object and All", "[modify][extrude]") {
+    core::Document doc;
+    features::BoxFeature::Params box;
+    box.dx = 40;
+    box.dy = 40;
+    box.dz = 30;
+    box.origin = {-10, -10, 0};
+    doc.timeline().insert(std::make_unique<features::BoxFeature>("b", "Box1", box));
+    sketch::Sketch s;
+    s.addCircle({10, 5}, 2.0);
+    auto sk = std::make_unique<features::SketchFeature>("s", "Sketch1", kernel::Plane::xy(), "XY");
+    sk->setSketch(s);
+    doc.timeline().insert(std::move(sk));
+    // Cut up to the box's top face (z = 30): a hole all the way through.
+    features::ExtrudeFeature::Params p;
+    p.sketchId = "s";
+    p.profiles = {{10, 5}};
+    p.operation = features::BodyOperation::Cut;
+    p.extentType = features::ExtrudeFeature::ExtentType::ToObject;
+    p.toFace = kernel::Point3{0, 0, 30};
+    doc.timeline().insert(std::make_unique<features::ExtrudeFeature>("e", "Extrude1", p));
+    doc.recompute();
+    INFO(doc.timeline().at(2).errorMessage());
+    REQUIRE(doc.timeline().at(2).state() == core::FeatureState::Ok);
+    const double full = 40.0 * 40.0 * 30.0;
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(full - pi * 4.0 * 30.0, 1e-6));
+    // All: the same, without picking anything.
+    p.extentType = features::ExtrudeFeature::ExtentType::All;
+    p.toFace.reset();
+    static_cast<features::ExtrudeFeature&>(doc.timeline().at(2)).setParams(p);
+    doc.recompute();
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(full - pi * 4.0 * 30.0, 1e-6));
+    // A non-parallel target is an error, not a wrong shape.
+    p.extentType = features::ExtrudeFeature::ExtentType::ToObject;
+    p.toFace = kernel::Point3{-10, 0, 15};
+    static_cast<features::ExtrudeFeature&>(doc.timeline().at(2)).setParams(p);
+    doc.recompute();
+    CHECK(doc.timeline().at(2).state() == core::FeatureState::Error);
+}

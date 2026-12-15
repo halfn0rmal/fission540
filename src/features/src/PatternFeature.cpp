@@ -43,7 +43,7 @@ kernel::Shape PatternFeature::apply(const kernel::Shape& input, const Params& p,
     }
     kernel::Shape body = input;
     for (const ToolFeature* f : sources) {
-        const kernel::Shape tool = f->tool(context);
+        const kernel::Shape tool = f->tool(context, input);
         std::vector<kernel::Shape> copies;
         if (p.kind == Kind::Rectangular) {
             const int n1 = std::max(1, p.count1);

@@ -107,6 +107,18 @@ constexpr Names<features::ExtrudeFeature::Extent, 3> kExtents{{{
     {features::ExtrudeFeature::Extent::TwoSides, "twoSides"},
 }}};
 
+constexpr Names<features::ExtrudeFeature::ExtentType, 3> kExtentTypes{{{
+    {features::ExtrudeFeature::ExtentType::Distance, "distance"},
+    {features::ExtrudeFeature::ExtentType::ToObject, "toObject"},
+    {features::ExtrudeFeature::ExtentType::All, "all"},
+}}};
+
+constexpr Names<features::ExtrudeFeature::ThinSide, 3> kThinSides{{{
+    {features::ExtrudeFeature::ThinSide::Inside, "inside"},
+    {features::ExtrudeFeature::ThinSide::Outside, "outside"},
+    {features::ExtrudeFeature::ThinSide::Center, "center"},
+}}};
+
 constexpr Names<features::RevolveFeature::Axis, 4> kAxes{{{
     {features::RevolveFeature::Axis::SketchLine, "sketchLine"},
     {features::RevolveFeature::Axis::X, "x"},
@@ -355,6 +367,24 @@ Json writeExtrude(const features::ExtrudeFeature& f) {
     j["distance"] = p.distance;
     j["distance2"] = p.distance2;
     j["operation"] = kOperations.name(p.operation);
+    // Options newer than the first format; left out when unused, so older files stay the same.
+    if (p.extentType != features::ExtrudeFeature::ExtentType::Distance) {
+        j["extentType"] = kExtentTypes.name(p.extentType);
+    }
+    if (!p.toPlaneId.empty()) {
+        j["toPlane"] = p.toPlaneId;
+    }
+    if (p.toFace) {
+        j["toFace"] = vec3(p.toFace->x, p.toFace->y, p.toFace->z);
+    }
+    if (p.taper != 0.0) {
+        j["taper"] = p.taper;
+    }
+    if (p.thin) {
+        j["thin"] = true;
+        j["thickness"] = p.thickness;
+        j["thinSide"] = kThinSides.name(p.thinSide);
+    }
     return j;
 }
 
@@ -369,6 +399,20 @@ std::unique_ptr<core::Feature> readExtrude(const std::string& id, const std::str
     p.distance = j.at("distance").number();
     p.distance2 = j.number("distance2", 10.0);
     p.operation = kOperations.value(j.at("operation").string());
+    if (j.has("extentType")) {
+        p.extentType = kExtentTypes.value(j.at("extentType").string());
+    }
+    p.toPlaneId = j.string("toPlane", "");
+    if (j.has("toFace")) {
+        const auto v = readVec3(j.at("toFace"));
+        p.toFace = kernel::Point3{v[0], v[1], v[2]};
+    }
+    p.taper = j.number("taper", 0.0);
+    p.thin = j.boolean("thin", false);
+    p.thickness = j.number("thickness", p.thickness);
+    if (j.has("thinSide")) {
+        p.thinSide = kThinSides.value(j.at("thinSide").string());
+    }
     return std::make_unique<features::ExtrudeFeature>(id, name, p);
 }
 

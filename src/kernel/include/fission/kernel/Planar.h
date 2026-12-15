@@ -100,6 +100,14 @@ Shape makeVertex(const Point3& point);
 // `to` (to > from). Several faces give one fused result, with coplanar seams merged.
 Shape extrude(const std::vector<Shape>& faces, const Vec3& direction, double from, double to);
 
+// As extrude, with the side faces drafted by `taper` radians from the sketch plane outwards
+// (negative narrows), as Fusion's taper angle. Zero is a plain extrude.
+Shape extrudeTapered(const std::vector<Shape>& faces, const Vec3& direction, double from, double to, double taper);
+
+// A flat face grown (positive) or shrunk (negative) by `distance` all round, holes
+// changing the other way. Throws if it vanishes.
+Shape offsetFace(const Shape& face, double distance);
+
 // Merges coplanar / co-cylindrical faces left behind by booleans.
 Shape unifyFaces(const Shape& shape);
 

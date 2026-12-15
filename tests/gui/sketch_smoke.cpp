@@ -4,6 +4,7 @@
 // Exits non-zero if the modelled result is wrong.
 
 #include "fission/features/BodyFeatures.h"
+#include "fission/features/ExtrudeFeature.h"
 #include "fission/features/SketchFeature.h"
 #include "fission/io/DesignFile.h"
 #include "fission/kernel/Properties.h"
@@ -358,8 +359,11 @@ int main(int argc, char* argv[]) {
         }
     }
     panel->findChildren<QDoubleSpinBox*>().at(0)->setValue(-15.0);
-    auto* op = panel->findChildren<QComboBox*>().at(1);
-    op->setCurrentIndex(op->findText("Cut"));
+    for (QComboBox* op : panel->findChildren<QComboBox*>()) {
+        if (op->findText("Cut") >= 0) {
+            op->setCurrentIndex(op->findText("Cut"));
+        }
+    }
     QTest::qWait(400);
     screenshot("6-cut-preview");
     panel->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
@@ -548,6 +552,52 @@ int main(int argc, char* argv[]) {
     std::printf("copy %.3f (expected %.3f), %d bodies\n", finalVolume, 4.0 * pulled, kernel::solidCount(w.document().body()));
     ok = ok && near(finalVolume, 4.0 * pulled, 1e-6) && kernel::solidCount(w.document().body()) == 2;
 
+    // A thin, tapered extrude as a new body: a 20 mm circle, 2 mm wall inside, 10 mm tall,
+    // narrowing 5 degrees.
+    trigger("XY plane (top)");
+    QTest::qWait(300);
+    trigger("Circle");
+    click(at(-120, 0));
+    hover(window->viewport(), at(-112, 0));
+    typeValues({"20"});
+    clickFinish();
+    QTest::qWait(300);
+    trigger("&Extrude");
+    QTest::qWait(300);
+    QDialog* thinPanel = panelTitled("Extrude");
+    {
+        auto combos = thinPanel->findChildren<QComboBox*>();
+        auto thinSpins = thinPanel->findChildren<QDoubleSpinBox*>();
+        thinSpins.at(0)->setValue(10.0);
+        thinSpins.at(2)->setValue(-5.0);
+        combos.at(2)->setCurrentIndex(1); // thin
+        thinSpins.at(3)->setValue(2.0);
+        for (QComboBox* op : combos) {
+            if (op->findText("New body") >= 0) {
+                op->setCurrentIndex(op->findText("New body"));
+            }
+        }
+    }
+    QTest::qWait(400);
+    window->viewport()->fitAll();
+    screenshot("9e-thin-taper");
+    accept(thinPanel);
+    {
+        features::ExtrudeFeature::Params tp;
+        const auto& thinSketch = static_cast<const features::SketchFeature&>(w.document().timeline().at(13));
+        tp.profiles = {{thinSketch.profiles().front().u, thinSketch.profiles().front().v}};
+        tp.distance = 10.0;
+        tp.taper = -5.0;
+        tp.thin = true;
+        tp.thickness = 2.0;
+        const double cup = kernel::volume(features::ExtrudeFeature::buildTool(thinSketch, tp));
+        actual = kernel::volume(w.document().body());
+        std::printf("thin tapered extrude %.3f (expected %.3f), %d bodies\n", actual, finalVolume + cup,
+                    kernel::solidCount(w.document().body()));
+        ok = ok && near(actual, finalVolume + cup, 1e-6) && kernel::solidCount(w.document().body()) == 3 && cup > 400.0;
+    }
+    const double savedVolume = kernel::volume(w.document().body());
+
     // Save, reopen, and check the design rebuilds the same.
     const QString file = QDir::temp().filePath("fission540-smoke.f540");
     io::saveDesign(w.document(), file.toStdString());
@@ -557,7 +607,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, finalVolume, 1e-9) && w.document().timeline().size() == 13;
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 15;
     screenshot("8-reopened");
     QFile::remove(file);
 
