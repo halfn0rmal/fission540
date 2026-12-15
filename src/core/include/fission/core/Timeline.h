@@ -10,6 +10,8 @@
 
 namespace fission::core {
 
+class Parameters;
+
 // Ordered feature history with a rollback marker. Features at index >= marker
 // exist but are not computed (rolling back the timeline).
 class Timeline {
@@ -31,7 +33,7 @@ public:
     void setMarker(std::size_t marker);
 
     // Recomputes all active features before the marker and returns the final body.
-    kernel::Shape recompute();
+    kernel::Shape recompute(const Parameters* parameters = nullptr);
 
 private:
     std::vector<std::unique_ptr<Feature>> m_features;

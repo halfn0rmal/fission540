@@ -1,5 +1,7 @@
 #include "fission/core/Timeline.h"
 
+#include "fission/core/Parameters.h"
+
 #include <algorithm>
 #include <map>
 #include <stdexcept>
@@ -44,13 +46,18 @@ namespace {
 
 class Computed : public ComputeContext {
 public:
+    explicit Computed(const Parameters* parameters) : m_parameters(parameters) {}
     [[nodiscard]] const Feature* earlier(const std::string& id) const override {
         const auto it = m_done.find(id);
         return it == m_done.end() ? nullptr : it->second;
     }
+    [[nodiscard]] std::optional<double> parameter(const std::string& name) const override {
+        return m_parameters == nullptr ? std::nullopt : m_parameters->value(name);
+    }
     void add(const Feature& f) { m_done[f.id()] = &f; }
 
 private:
+    const Parameters* m_parameters;
     std::map<std::string, const Feature*> m_done;
 };
 
@@ -78,9 +85,9 @@ int Timeline::indexOf(const Feature& feature) const {
     return -1;
 }
 
-kernel::Shape Timeline::recompute() {
+kernel::Shape Timeline::recompute(const Parameters* parameters) {
     kernel::Shape body;
-    Computed context;
+    Computed context(parameters);
     for (std::size_t i = 0; i < m_marker; ++i) {
         Feature& feature = *m_features[i];
         if (!feature.isSuppressed()) {

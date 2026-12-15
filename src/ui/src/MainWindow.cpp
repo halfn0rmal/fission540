@@ -13,6 +13,7 @@
 #include "fission/ui/ExtrudePanel.h"
 #include "fission/ui/FeaturePanel.h"
 #include "fission/ui/MarkingMenu.h"
+#include "fission/ui/ParametersDialog.h"
 #include "fission/ui/SketchEditor.h"
 #include "fission/ui/Theme.h"
 #include "fission/viewer/OcctViewport.h"
@@ -433,6 +434,11 @@ void MainWindow::createActions() {
     QAction* shell = modifyMenu->addAction(icon("shell"), tr("&Shell"));
     shell->setToolTip(tr("Hollow the body, opening the faces you pick"));
     connect(shell, &QAction::triggered, this, [this] { startDressUp(DressUpFeature::Kind::Shell); });
+    QAction* parameters = modifyMenu->addAction(icon("parameters"), tr("Change P&arameters..."));
+    parameters->setToolTip(tr("Named values that sketch dimensions can use"));
+    connect(parameters, &QAction::triggered, this, &MainWindow::editParameters);
+    m_modelActions.push_back(parameters);
+    modifyMenu->addSeparator();
     QAction* pressPull = modifyMenu->addAction(icon("pressPull"), tr("&Press Pull"));
     pressPull->setShortcut(QKeySequence(Qt::Key_Q));
     pressPull->setToolTip(tr("Push or pull faces (Q)"));
@@ -487,8 +493,8 @@ void MainWindow::createActions() {
     ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, hole, rectPattern, mirror},
                  {sketchMenu->menuAction(), nullptr, extrude, revolve, nullptr, hole, nullptr, rectPattern, circPattern,
                   mirror, nullptr, box});
-    ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, move},
-                 {pressPull, fillet, chamfer, nullptr, shell, nullptr, move});
+    ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, move, parameters},
+                 {pressPull, fillet, chamfer, nullptr, shell, nullptr, move, nullptr, parameters});
     ribbon.group(tr("CONSTRUCT"), {offsetPlane}, {offsetPlane});
     ribbon.group(tr("INSERT"), {importAction}, {importAction});
     ribbon.group(tr("INSPECT"), {fit, home}, {fit, home});
@@ -1009,6 +1015,7 @@ void MainWindow::editSketch(const std::string& featureId) {
     recompute();
 
     m_sketchEditor = new SketchEditor(m_viewport, this, feature->plane(), feature->sketch());
+    m_sketchEditor->setParameterLookup([this](const std::string& name) { return m_document.parameters().value(name); });
     {
         // Project can pick the model as it stands at this sketch, and other visible sketches.
         std::vector<kernel::Shape> sources{m_document.body()};
@@ -2524,6 +2531,19 @@ void MainWindow::updateExtrudePreview() {
         m_viewport->clearLayer("preview");
         m_extrudePanel->setMessage(QString::fromUtf8(e.what()));
     }
+}
+
+void MainWindow::editParameters() {
+    if (busy()) {
+        return;
+    }
+    ParametersDialog dialog(this, m_document.parameters().list());
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    m_document.parameters().setList(dialog.parameters());
+    recompute();
+    recordHistory();
 }
 
 // ---------------------------------------------------------------------------

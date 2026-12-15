@@ -26,6 +26,7 @@
 #include <QTest>
 #include <QStatusBar>
 #include <QStringList>
+#include <QTableWidget>
 #include <QTimer>
 #include <QToolButton>
 
@@ -611,6 +612,39 @@ int main(int argc, char* argv[]) {
                     kernel::volume(w.document().body()));
         ok = ok && undone == before - 1 && near(undoneVolume, finalVolume, 1e-9) &&
              w.document().timeline().size() == before && near(kernel::volume(w.document().body()), withCup, 1e-9);
+    }
+    // Change Parameters: add one through the dialog; undo takes it away again.
+    {
+        bool filled = false;
+        QTimer::singleShot(400, [&filled] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (dialog == nullptr || dialog->windowTitle() != "Parameters") {
+                return;
+            }
+            for (QPushButton* b : dialog->findChildren<QPushButton*>()) {
+                if (b->text() == "+ Add") {
+                    b->click();
+                }
+            }
+            auto* table = dialog->findChild<QTableWidget*>();
+            table->item(0, 0)->setText("wall");
+            table->item(0, 1)->setText("2 * 1.5 + 1 in");
+            screenshot("9f-parameters");
+            filled = table->item(0, 2)->text() == "28.4";
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        trigger("Change P&arameters...");
+        QTest::qWait(300);
+        const auto value = w.document().parameters().value("wall");
+        std::printf("parameters: dialog %s, wall = %.3f (expected 28.4)\n", filled ? "filled" : "NOT FILLED",
+                    value.value_or(-1.0));
+        ok = ok && filled && value && near(*value, 28.4, 1e-12);
+        trigger("Undo");
+        QTest::qWait(300);
+        ok = ok && w.document().parameters().list().empty();
+        trigger("Redo");
+        QTest::qWait(300);
+        ok = ok && w.document().parameters().list().size() == 1;
     }
     const double savedVolume = kernel::volume(w.document().body());
 

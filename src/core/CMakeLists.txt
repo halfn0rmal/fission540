@@ -3,6 +3,8 @@ add_library(fission_core
     src/Timeline.cpp
     src/Document.cpp
     src/Json.cpp
+    src/Expression.cpp
+    src/Parameters.cpp
 )
 add_library(Fission::core ALIAS fission_core)
 target_include_directories(fission_core PUBLIC include)

@@ -98,6 +98,7 @@ private:
     // Shows the command's panel and locks the other model commands until it closes.
     void openCommandPanel();
     // Design-level undo: snapshots of the design (as saved) after each finished operation.
+    void editParameters();
     void resetHistory();
     void recordHistory();
     void restoreState(const std::string& state);

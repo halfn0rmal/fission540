@@ -276,6 +276,9 @@ Json writeSketch(const features::SketchFeature& f) {
         if (c.group != 0) {
             cj["group"] = c.group;
         }
+        if (!c.expression.empty()) {
+            cj["expression"] = c.expression;
+        }
         if (c.labelOffset.x != 0.0 || c.labelOffset.y != 0.0) {
             cj["labelOffset"] = vec2(c.labelOffset);
         }
@@ -337,6 +340,7 @@ std::unique_ptr<core::Feature> readSketch(const std::string& id, const std::stri
         c.value2 = cj.number("value2", 0.0);
         c.driving = cj.boolean("driving", true);
         c.group = cj.has("group") ? cj.at("group").integer() : 0;
+        c.expression = cj.string("expression", "");
         if (cj.has("labelOffset")) {
             c.labelOffset = readVec2(cj.at("labelOffset"));
         }
@@ -744,6 +748,19 @@ std::string designToJson(const core::Document& document) {
         list.push(fj);
     }
     root["features"] = list;
+    if (!document.parameters().list().empty()) {
+        Json params = Json::array();
+        for (const core::Parameter& p : document.parameters().list()) {
+            Json pj = Json::object();
+            pj["name"] = p.name;
+            pj["expression"] = p.expression;
+            if (!p.comment.empty()) {
+                pj["comment"] = p.comment;
+            }
+            params.push(pj);
+        }
+        root["parameters"] = params;
+    }
     return root.dump();
 }
 
@@ -759,6 +776,17 @@ void designFromJson(const std::string& text, core::Document& document) {
     if (version > kVersion) {
         throw std::runtime_error("this design was saved by a newer Fission540 (file version " +
                                  std::to_string(version) + ")");
+    }
+    if (root.has("parameters")) {
+        std::vector<core::Parameter> params;
+        for (const Json& pj : root.at("parameters").items()) {
+            core::Parameter p;
+            p.name = pj.at("name").string();
+            p.expression = pj.at("expression").string();
+            p.comment = pj.string("comment", "");
+            params.push_back(p);
+        }
+        document.parameters().setList(std::move(params));
     }
     core::Timeline& timeline = document.timeline();
     for (const Json& fj : root.at("features").items()) {

@@ -6,6 +6,7 @@ add_library(fission_ui
     src/FeaturePanel.cpp
     src/MarkingMenu.cpp
     src/Theme.cpp
+    src/ParametersDialog.cpp
     include/fission/ui/MainWindow.h
     include/fission/ui/BoxDialog.h
     include/fission/ui/SketchEditor.h
@@ -13,6 +14,7 @@ add_library(fission_ui
     include/fission/ui/FeaturePanel.h
     include/fission/ui/MarkingMenu.h
     include/fission/ui/Theme.h
+    include/fission/ui/ParametersDialog.h
 )
 add_library(Fission::ui ALIAS fission_ui)
 target_include_directories(fission_ui PUBLIC include)

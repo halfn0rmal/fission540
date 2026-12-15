@@ -1,5 +1,6 @@
 #pragma once
 
+#include "fission/core/Expression.h"
 #include "fission/kernel/Planar.h"
 #include "fission/sketch/Sketch.h"
 #include "fission/sketch/Solver.h"
@@ -59,6 +60,8 @@ public:
     void setProjectionSources(std::vector<kernel::Shape> sources) { m_projectionSources = std::move(sources); }
 
     void setTool(Tool tool);
+    // Where typed expressions find user parameters' values.
+    void setParameterLookup(core::ValueLookup lookup) { m_lookup = std::move(lookup); }
     // Applies a geometric constraint to the current selection.
     void applyConstraint(sketch::ConstraintType type);
     void toggleConstruction();
@@ -211,6 +214,9 @@ private:
     int m_polygonSides = 6;
     std::optional<double> m_slotLength; // typed before the slot's second centre was placed
     std::vector<int> m_offsetChain;     // Offset: the picked chain of curves
+    core::ValueLookup m_lookup;
+    // The typed text of a field when it is an expression (not a plain number), else empty.
+    [[nodiscard]] std::string fieldExpression(int index) const;
     // Offset: how far the cursor (or the typed value) puts the copy, signed by side.
     [[nodiscard]] double offsetDistance(sketch::Vec2 cursor) const;
     double m_filletRadius = 2.0;        // remembered between fillets, as in Fusion

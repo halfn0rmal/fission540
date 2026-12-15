@@ -1299,10 +1299,23 @@ std::optional<double> SketchEditor::fieldValue(int index) const {
     }
     bool ok = false;
     const double v = QString(f.text).replace(',', '.').toDouble(&ok);
-    if (!ok) {
-        return std::nullopt;
+    if (ok) {
+        return v;
     }
-    return v;
+    // An expression, perhaps of parameters: "width / 2", "1 in".
+    return core::evaluate(f.text.toStdString(), m_lookup);
+}
+
+std::string SketchEditor::fieldExpression(int index) const {
+    if (index < 0 || index >= static_cast<int>(m_fields.size())) {
+        return {};
+    }
+    const Field& f = m_fields[static_cast<std::size_t>(index)];
+    const std::string text = QString(f.text).replace(',', '.').trimmed().toStdString();
+    if (!f.typed || core::isPlainNumber(text) || !fieldValue(index)) {
+        return {};
+    }
+    return text;
 }
 
 bool SketchEditor::anyTyped() const {
@@ -1412,8 +1425,8 @@ bool SketchEditor::handleKey(int key, const QString& text) {
         // The value box of a dimension being placed or edited: the shown value is
         // selected, so the first key replaces it.
         Field& f = m_fields.front();
-        const bool numeric = text.size() == 1 && (text[0].isDigit() || text[0] == '.' || text[0] == ',' ||
-                                                  (text[0] == '-' && !f.typed));
+        // Numbers, or an expression of parameters ("width/2 + 1 in").
+        const bool numeric = text.size() == 1 && text[0].isPrint();
         if (numeric || key == Qt::Key_Backspace) {
             if (!f.typed) {
                 f.text.clear();
@@ -1471,6 +1484,15 @@ bool SketchEditor::handleKey(int key, const QString& text) {
 }
 
 bool SketchEditor::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == m_viewport && event->type() == QEvent::ShortcutOverride && valueBoxActive()) {
+        // Typing an expression into a dimension: letters are text, not tool shortcuts.
+        auto* key = static_cast<QKeyEvent*>(event);
+        if (!(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier)) && key->text().size() == 1 &&
+            key->text()[0].isPrint()) {
+            event->accept();
+            return true;
+        }
+    }
     if (watched == m_viewport && event->type() == QEvent::KeyPress) {
         auto* key = static_cast<QKeyEvent*>(event);
         if (key->modifiers() & (Qt::ControlModifier | Qt::AltModifier)) {
@@ -1688,7 +1710,7 @@ void SketchEditor::startEditDimension(int index) {
     }
     clearDimensionState();
     m_dimensionEdit = index;
-    m_fields = {{QString(), editText(c), false}};
+    m_fields = {{QString(), c.expression.empty() ? editText(c) : QString::fromStdString(c.expression), false}};
     m_activeField = 0;
     m_selection.clear();
     refresh();
@@ -1698,12 +1720,18 @@ void SketchEditor::startEditDimension(int index) {
 
 void SketchEditor::commitDimension() {
     const auto typed = fieldValue(0);
+    const std::string expression = fieldExpression(0);
+    if (!typed && !m_fields.empty() && m_fields.front().typed) {
+        emit statusChanged(tr("That is not a number or an expression of parameters"));
+        return;
+    }
     if (m_dimensionEdit >= 0) {
         const int index = m_dimensionEdit;
         if (typed) {
             sketch::Sketch trial = m_sketch;
             Constraint& edited = trial.constraints()[static_cast<std::size_t>(index)];
             edited.value = storedValue(edited.type, *typed, edited.value);
+            edited.expression = expression;
             if (edited.group != 0) {
                 // An offset's one dimension drives its whole group.
                 const int group = edited.group;
@@ -1731,6 +1759,7 @@ void SketchEditor::commitDimension() {
     Constraint c = *m_dimensionDraft;
     if (typed) {
         c.value = storedValue(c.type, *typed, c.value);
+        c.expression = expression;
     }
     pushUndo();
     if (sketch::addConstraint(m_sketch, c) != sketch::AddStatus::Added) {
@@ -2205,6 +2234,9 @@ void SketchEditor::refresh() {
             }
             at = dimensionLabel(c);
             text = dimensionText(c, c.driving ? c.value : sketch::measure(m_sketch, c));
+            if (!c.expression.empty()) {
+                text = "fx: " + text; // driven by parameters, as Fusion marks them
+            }
             if (!c.driving) {
                 text = "(" + text + ")";
             }

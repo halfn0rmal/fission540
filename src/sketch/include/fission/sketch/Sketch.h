@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 namespace fission::sketch {
@@ -111,6 +112,9 @@ struct Constraint {
     // Offset constraints made together share a group (non-zero) and one value; the UI
     // shows the first of a group and edits them all.
     int group = 0;
+    // A dimension driven by an expression of user parameters (as typed, mm or degrees);
+    // the sketch feature re-evaluates it when parameters change. Empty: just `value`.
+    std::string expression;
 };
 
 // A sketch: geometry, and the constraints that tie it together. Plain value type,

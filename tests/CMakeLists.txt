@@ -12,6 +12,7 @@ add_executable(fission_tests
     kernel/test_planar.cpp
     core/test_timeline.cpp
     core/test_json.cpp
+    core/test_parameters.cpp
     sketch/test_solver.cpp
     sketch/test_edit.cpp
     sketch/test_shapes.cpp

@@ -1,5 +1,10 @@
 #include "fission/features/SketchFeature.h"
 
+#include "fission/core/Expression.h"
+
+#include <cmath>
+#include <numbers>
+
 #include "fission/features/ConstructionPlaneFeature.h"
 #include "fission/kernel/Error.h"
 #include "fission/sketch/Solver.h"
@@ -67,6 +72,29 @@ kernel::Shape SketchFeature::execute(const kernel::Shape& input, const core::Com
             throw kernel::KernelError("Its construction plane is missing, suppressed or later in the timeline");
         }
         m_plane = plane->plane();
+    }
+    // Dimensions driven by parameters take their current values.
+    for (sketch::Constraint& c : m_sketch.constraints()) {
+        if (c.expression.empty() || !c.driving) {
+            continue;
+        }
+        std::string error;
+        const auto v = core::evaluate(c.expression, [&](const std::string& n) { return context.parameter(n); }, &error);
+        if (!v) {
+            m_profiles = kernel::buildProfiles(m_plane, profileCurves(m_sketch));
+            throw kernel::KernelError("Dimension '" + c.expression + "': " + error);
+        }
+        const double magnitude = c.type == sketch::ConstraintType::Angle ? std::abs(*v) * std::numbers::pi / 180.0
+                                                                         : std::abs(*v);
+        // Signed dimensions (X / Y distances, angles) keep their direction.
+        c.value = c.value < 0.0 ? -magnitude : magnitude;
+        if (c.group != 0) {
+            for (sketch::Constraint& other : m_sketch.constraints()) {
+                if (other.group == c.group && other.driving) {
+                    other.value = c.value;
+                }
+            }
+        }
     }
     const bool solved = sketch::solve(m_sketch).converged;
     m_profiles = kernel::buildProfiles(m_plane, profileCurves(m_sketch));

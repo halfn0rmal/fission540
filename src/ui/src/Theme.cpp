@@ -477,6 +477,22 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["parameters"] = [](QPainter& p) {
+            // "fx" over a small table.
+            p.setPen(pen(kInk, 1.2));
+            p.setBrush(kFace);
+            p.drawRect(QRectF(4, 14, 24, 14));
+            p.drawLine(QPointF(4, 21), QPointF(28, 21));
+            p.drawLine(QPointF(13, 14), QPointF(13, 28));
+            p.setBrush(Qt::NoBrush);
+            QFont f = p.font();
+            f.setPixelSize(12);
+            f.setItalic(true);
+            f.setBold(true);
+            p.setFont(f);
+            p.setPen(kBlue);
+            p.drawText(QRectF(4, 0, 24, 14), Qt::AlignCenter, "fx");
+        };
         d["offset"] = [](QPainter& p) {
             // A rounded rectangle and its offset copy around it.
             p.setPen(pen(kInk, 1.8));

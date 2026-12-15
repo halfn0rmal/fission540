@@ -2,6 +2,7 @@
 
 #include "fission/kernel/Shape.h"
 
+#include <optional>
 #include <string>
 
 namespace fission::core {
@@ -14,6 +15,8 @@ public:
     virtual ~ComputeContext() = default;
     // An active (computed, not suppressed) feature earlier in the timeline, or null.
     [[nodiscard]] virtual const Feature* earlier(const std::string& id) const = 0;
+    // A user parameter's value (mm or degrees), if there is one by that name.
+    [[nodiscard]] virtual std::optional<double> parameter(const std::string& /*name*/) const { return std::nullopt; }
 };
 
 enum class FeatureState {

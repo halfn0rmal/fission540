@@ -1,5 +1,6 @@
 #pragma once
 
+#include "fission/core/Parameters.h"
 #include "fission/core/Timeline.h"
 #include "fission/kernel/Shape.h"
 
@@ -14,6 +15,10 @@ public:
 
     [[nodiscard]] const kernel::Shape& body() const { return m_body; }
 
+    // User parameters; recompute() evaluates them before the timeline.
+    [[nodiscard]] Parameters& parameters() { return m_parameters; }
+    [[nodiscard]] const Parameters& parameters() const { return m_parameters; }
+
     void recompute();
 
     // Unique feature id within this document, e.g. "f3".
@@ -24,6 +29,7 @@ public:
 
 private:
     Timeline m_timeline;
+    Parameters m_parameters;
     kernel::Shape m_body;
     int m_nextId = 1;
 };
