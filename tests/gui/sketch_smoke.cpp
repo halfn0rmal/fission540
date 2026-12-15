@@ -502,6 +502,24 @@ int main(int argc, char* argv[]) {
     holePanel->findChildren<QComboBox*>().at(2)->setCurrentIndex(1); // extent: All
     holePanel->findChildren<QDoubleSpinBox*>().at(0)->setValue(3.0);
     QTest::qWait(300);
+    // Clicking a point turns its hole off; clicking again turns it back on.
+    {
+        auto pointsText = [holePanel] {
+            for (QLabel* l : holePanel->findChildren<QLabel*>()) {
+                if (l->text().contains("click to toggle")) {
+                    return l->text();
+                }
+            }
+            return QString();
+        };
+        click(at(8, 17, 25));
+        QTest::qWait(300);
+        const QString one = pointsText();
+        click(at(8, 17, 25));
+        QTest::qWait(300);
+        std::printf("hole points: %s, then %s\n", qPrintable(one), qPrintable(pointsText()));
+        ok = ok && one.startsWith("1 of 2") && pointsText().startsWith("2 of 2");
+    }
     accept(holePanel);
     trigger("Rectangular Pattern");
     QTest::qWait(300);

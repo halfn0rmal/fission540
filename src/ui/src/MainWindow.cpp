@@ -1634,8 +1634,13 @@ void MainWindow::readCommandPanel() {
     if (m_command == Command::Hole) {
         HoleFeature::Params& p = m_holeParams;
         const int sketch = m_panelChoices[0]->currentIndex();
-        p.sketchId = sketch >= 0 && sketch < static_cast<int>(m_choiceIds.size()) ? m_choiceIds[static_cast<std::size_t>(sketch)]
-                                                                                : std::string();
+        const std::string chosen = sketch >= 0 && sketch < static_cast<int>(m_choiceIds.size())
+                                       ? m_choiceIds[static_cast<std::size_t>(sketch)]
+                                       : std::string();
+        if (chosen != p.sketchId) {
+            p.points.clear(); // they were points of the other sketch
+        }
+        p.sketchId = chosen;
         p.kind = static_cast<HoleFeature::Kind>(m_panelChoices[1]->currentIndex());
         p.throughAll = m_panelChoices[2]->currentIndex() == 1;
         p.diameter = m_panelLengths[0]->value();
@@ -1776,6 +1781,28 @@ void MainWindow::updateCommandPreview() {
         m_panel->setRowVisible(m_panelLengths[5], countersink);
         m_panel->setRowVisible(m_panelLengths[6], countersink);
         const auto* sketch = dynamic_cast<const SketchFeature*>(m_document.timeline().find(m_holeParams.sketchId));
+        // The sketch's points: orange where a hole goes; click to toggle.
+        std::vector<viewer::DisplayItem> dots;
+        if (sketch != nullptr) {
+            const auto all = HoleFeature::pointIndices(*sketch);
+            std::erase_if(m_holeParams.points, [&](int i) { return std::find(all.begin(), all.end(), i) == all.end(); });
+            for (int i : all) {
+                const bool on = m_holeParams.points.empty() ||
+                                std::find(m_holeParams.points.begin(), m_holeParams.points.end(), i) != m_holeParams.points.end();
+                viewer::DisplayItem dot;
+                const auto& g = sketch->sketch().geometry(i);
+                dot.shape = kernel::makeVertex(sketch->plane().toWorld(g.a.x, g.a.y));
+                dot.style.color = on ? kPickHighlight : QColor(120, 125, 135);
+                dot.style.pointSize = 4.0;
+                dot.style.pickable = true;
+                dot.style.tag = i;
+                dots.push_back(dot);
+            }
+            const int count = m_holeParams.points.empty() ? static_cast<int>(all.size())
+                                                          : static_cast<int>(m_holeParams.points.size());
+            m_panelLabels[0]->setText(tr("%1 of %2 (click to toggle)").arg(count).arg(all.size()));
+        }
+        m_viewport->setLayer("holePoints", dots);
         try {
             if (sketch == nullptr) {
                 throw std::runtime_error("No sketch chosen");
@@ -2132,6 +2159,7 @@ void MainWindow::finishCommand(bool accepted) {
     m_viewport->clearLayer("preview");
     m_viewport->clearLayer("picked");
     m_viewport->clearLayer("planes");
+    m_viewport->clearLayer("holePoints");
     for (QAction* a : m_modelActions) {
         a->setEnabled(true);
     }
@@ -2440,6 +2468,7 @@ void MainWindow::startHole(const std::string& editFeatureId) {
         m_panel->addLength(tr("Countersink diameter"), p.sinkDiameter, 0.01),
         m_panel->addAngle(tr("Countersink angle"), p.sinkAngle),
     };
+    m_panelLabels = {m_panel->addSelection(tr("Points"))};
     openCommandPanel();
     statusBar()->showMessage(tr("Hole: one hole at every point of the chosen sketch"));
 }
@@ -3390,6 +3419,31 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
             m_planeParams.baseName = "Face";
         } else {
             return;
+        }
+        updateCommandPreview();
+        return;
+    }
+    if (m_command == Command::Hole && pick && pick->layer == "holePoints") {
+        const auto* sketch = dynamic_cast<const SketchFeature*>(m_document.timeline().find(m_holeParams.sketchId));
+        if (sketch == nullptr) {
+            return;
+        }
+        auto& pts = m_holeParams.points;
+        if (pts.empty()) {
+            pts = HoleFeature::pointIndices(*sketch); // all were on: now list them, less this one
+        }
+        const auto it = std::find(pts.begin(), pts.end(), pick->tag);
+        if (it != pts.end()) {
+            if (pts.size() == 1) {
+                statusBar()->showMessage(tr("A hole needs at least one point"), 4000);
+                return;
+            }
+            pts.erase(it);
+        } else {
+            pts.push_back(pick->tag);
+        }
+        if (pts.size() == HoleFeature::pointIndices(*sketch).size()) {
+            pts.clear(); // all of them again
         }
         updateCommandPreview();
         return;

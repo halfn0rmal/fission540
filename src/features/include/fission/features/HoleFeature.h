@@ -4,6 +4,7 @@
 #include "fission/kernel/Modify.h"
 
 #include <string>
+#include <vector>
 
 namespace fission::features {
 
@@ -30,6 +31,8 @@ public:
         double boreDepth = 5.0;
         double sinkDiameter = 9.0;
         double sinkAngle = 90.0;
+        // Which of the sketch's points get a hole (geometry indices); empty: all of them.
+        std::vector<int> points;
     };
 
     HoleFeature(std::string id, std::string name, Params params);
@@ -43,6 +46,8 @@ public:
 
     // The hole positions a sketch offers (its points), and the tool for given params.
     static int pointCount(const SketchFeature& sketch);
+    // The geometry indices of the points a sketch offers as hole positions.
+    static std::vector<int> pointIndices(const SketchFeature& sketch);
     static kernel::Shape buildTool(const SketchFeature& sketch, const Params& params);
 
 private:

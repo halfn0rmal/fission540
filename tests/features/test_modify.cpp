@@ -356,3 +356,33 @@ TEST_CASE("Extrude To Object and All", "[modify][extrude]") {
     doc.recompute();
     CHECK(doc.timeline().at(2).state() == core::FeatureState::Error);
 }
+
+TEST_CASE("Hole at chosen points only", "[modify][hole]") {
+    core::Document doc;
+    features::BoxFeature::Params box;
+    box.dx = 40;
+    box.dy = 20;
+    box.dz = 10;
+    doc.timeline().insert(std::make_unique<features::BoxFeature>("b", "Box1", box));
+    sketch::Sketch s;
+    const int p1 = s.addPoint({10, 10});
+    s.addPoint({30, 10});
+    kernel::Plane top = kernel::Plane::xy();
+    top.origin = {0, 0, 10};
+    auto sk = std::make_unique<features::SketchFeature>("s", "Sketch1", top, "Face");
+    sk->setSketch(s);
+    doc.timeline().insert(std::move(sk));
+    features::HoleFeature::Params h;
+    h.sketchId = "s";
+    h.diameter = 4.0;
+    h.throughAll = true;
+    h.points = {p1};
+    doc.timeline().insert(std::make_unique<features::HoleFeature>("h", "Hole1", h));
+    doc.recompute();
+    REQUIRE(doc.timeline().at(2).state() == core::FeatureState::Ok);
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(8000.0 - pi * 4.0 * 10.0, 1e-6));
+    h.points.clear(); // all points
+    static_cast<features::HoleFeature&>(doc.timeline().at(2)).setParams(h);
+    doc.recompute();
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(8000.0 - 2.0 * pi * 4.0 * 10.0, 1e-6));
+}

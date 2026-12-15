@@ -527,6 +527,13 @@ Json writeHole(const features::HoleFeature& f) {
     j["boreDepth"] = p.boreDepth;
     j["sinkDiameter"] = p.sinkDiameter;
     j["sinkAngle"] = p.sinkAngle;
+    if (!p.points.empty()) {
+        Json pts = Json::array();
+        for (int i : p.points) {
+            pts.push(i);
+        }
+        j["points"] = pts;
+    }
     return j;
 }
 
@@ -542,6 +549,11 @@ std::unique_ptr<core::Feature> readHole(const std::string& id, const std::string
     p.boreDepth = j.number("boreDepth", p.boreDepth);
     p.sinkDiameter = j.number("sinkDiameter", p.sinkDiameter);
     p.sinkAngle = j.number("sinkAngle", p.sinkAngle);
+    if (j.has("points")) {
+        for (const Json& i : j.at("points").items()) {
+            p.points.push_back(i.integer());
+        }
+    }
     return std::make_unique<features::HoleFeature>(id, name, p);
 }
 

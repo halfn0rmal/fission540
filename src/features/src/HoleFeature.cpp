@@ -3,16 +3,17 @@
 #include "fission/features/SketchFeature.h"
 #include "fission/kernel/Error.h"
 
+#include <algorithm>
+
 namespace fission::features {
 namespace {
 
-// Hole centres: the sketch's own points, not construction ones or the projected origin.
-std::vector<sketch::Vec2> holeCentres(const SketchFeature& sketch) {
+// Hole centres: the chosen points of the sketch (all its own points when none are chosen).
+std::vector<sketch::Vec2> holeCentres(const SketchFeature& sketch, const std::vector<int>& chosen) {
     std::vector<sketch::Vec2> out;
-    const auto& geoms = sketch.sketch().geometries();
-    for (std::size_t i = 1; i < geoms.size(); ++i) {
-        if (geoms[i].type == sketch::GeomType::Point && !geoms[i].construction && !geoms[i].external) {
-            out.push_back(geoms[i].a);
+    for (int i : HoleFeature::pointIndices(sketch)) {
+        if (chosen.empty() || std::find(chosen.begin(), chosen.end(), i) != chosen.end()) {
+            out.push_back(sketch.sketch().geometry(i).a);
         }
     }
     return out;
@@ -23,10 +24,22 @@ std::vector<sketch::Vec2> holeCentres(const SketchFeature& sketch) {
 HoleFeature::HoleFeature(std::string id, std::string name, Params params)
     : ToolFeature(std::move(id), std::move(name)), m_params(std::move(params)) {}
 
-int HoleFeature::pointCount(const SketchFeature& sketch) { return static_cast<int>(holeCentres(sketch).size()); }
+std::vector<int> HoleFeature::pointIndices(const SketchFeature& sketch) {
+    // Its own points: not construction ones or the projected origin.
+    std::vector<int> out;
+    const auto& geoms = sketch.sketch().geometries();
+    for (std::size_t i = 1; i < geoms.size(); ++i) {
+        if (geoms[i].type == sketch::GeomType::Point && !geoms[i].construction && !geoms[i].external) {
+            out.push_back(static_cast<int>(i));
+        }
+    }
+    return out;
+}
+
+int HoleFeature::pointCount(const SketchFeature& sketch) { return static_cast<int>(pointIndices(sketch).size()); }
 
 kernel::Shape HoleFeature::buildTool(const SketchFeature& sketch, const Params& params) {
-    const auto centres = holeCentres(sketch);
+    const auto centres = holeCentres(sketch, params.points);
     if (centres.empty()) {
         throw kernel::KernelError("Place sketch points where the holes go");
     }
