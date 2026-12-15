@@ -15,6 +15,7 @@
 #include <Graphic3d_TransformPers.hxx>
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <gp_Lin.hxx>
+#include <gp_Pln.hxx>
 #include <OpenGl_GraphicDriver.hxx>
 #include <Prs3d_Drawer.hxx>
 #include <Prs3d_LineAspect.hxx>
@@ -212,6 +213,21 @@ void OcctViewport::setBody(const kernel::Shape& body, bool pickFaces) {
     setLayer("body", {item});
 }
 
+void OcctViewport::setSection(const std::optional<kernel::Plane>& plane) {
+    if (!plane) {
+        m_section.Nullify();
+    } else {
+        const gp_Dir n(plane->normal.x, plane->normal.y, plane->normal.z);
+        // OCCT keeps the side the plane's normal points to; keep the side away from it.
+        m_section = new Graphic3d_ClipPlane(gp_Pln(toPnt(plane->origin), n.Reversed()));
+        m_section->SetCapping(true);
+        m_section->SetUseObjectMaterial(true);
+        m_section->SetCappingHatch(Aspect_HS_DIAGONAL_45);
+        m_section->SetCappingHatchOn();
+    }
+    setBody(m_bodyShape, m_bodyPickFaces);
+}
+
 void OcctViewport::setVisualStyle(VisualStyle style) {
     if (style == m_visualStyle) {
         return;
@@ -380,6 +396,9 @@ void OcctViewport::setLayer(const QString& layer, const std::vector<DisplayItem>
             drawer->SetFaceBoundaryDraw(st.edges);
             drawer->SetFaceBoundaryAspect(
                 new Prs3d_LineAspect(Quantity_Color(0.22, 0.24, 0.27, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 1.2));
+        }
+        if (layer == "body" && !m_section.IsNull()) {
+            obj->AddClipPlane(m_section);
         }
         const int selectionMode =
             !st.pickable ? -1 : (st.pickFaces ? AIS_Shape::SelectionMode(TopAbs_FACE) : 0);

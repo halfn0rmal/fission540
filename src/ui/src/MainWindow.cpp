@@ -539,7 +539,23 @@ void MainWindow::createActions() {
     viewMenu->addSeparator();
     viewMenu->addAction(measure);
     m_modelActions.push_back(measure);
-    ribbon.group(tr("INSPECT"), {measure, fit, home}, {measure, nullptr, fit, home});
+    QAction* section = new QAction(icon("section"), tr("Section Analysis"), this);
+    section->setCheckable(true);
+    section->setToolTip(tr("Cut the view of the bodies along a plane (click again to remove)"));
+    connect(section, &QAction::triggered, this, [this, section] {
+        if (m_section) {
+            m_section.reset();
+            m_viewport->setSection(std::nullopt);
+            section->setChecked(false);
+            return;
+        }
+        section->setChecked(false);
+        startSection();
+    });
+    viewMenu->addAction(section);
+    m_modelActions.push_back(section);
+    m_sectionAction = section;
+    ribbon.group(tr("INSPECT"), {measure, section, fit, home}, {measure, section, nullptr, fit, home});
     ribbon.finish();
     m_modelActions.push_back(importAction);
 
@@ -1626,6 +1642,10 @@ void MainWindow::readCommandPanel() {
     if (m_command == Command::Split || m_command == Command::Measure) {
         return;
     }
+    if (m_command == Command::Section) {
+        m_sectionParams.offset = m_panelSize->value();
+        return;
+    }
     if (m_command == Command::Loft) {
         m_loftParams.ruled = m_panelChoices[0]->currentIndex() == 1;
         m_loftParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
@@ -1726,6 +1746,11 @@ void MainWindow::updateCommandPreview() {
             m_viewport->setBody(m_commandInput);
             m_panel->setMessage(QString::fromUtf8(e.what()));
         }
+        return;
+    }
+    if (m_command == Command::Section) {
+        m_panelSelection->setText(QString::fromStdString(m_sectionParams.baseName));
+        m_viewport->setSection(ConstructionPlaneFeature::offsetPlane(m_sectionParams.base, m_sectionParams.offset));
         return;
     }
     if (m_command == Command::Measure) {
@@ -2020,6 +2045,15 @@ void MainWindow::finishCommand(bool accepted) {
         a->setEnabled(true);
     }
 
+    if (command == Command::Section) {
+        if (accepted) {
+            m_section = ConstructionPlaneFeature::offsetPlane(m_sectionParams.base, m_sectionParams.offset);
+        }
+        m_viewport->setSection(m_section);
+        m_sectionAction->setChecked(m_section.has_value());
+        refreshSketchDisplay();
+        return;
+    }
     auto& timeline = m_document.timeline();
     const bool shell = m_dressParams.kind == DressUpFeature::Kind::Shell;
     QString problem;
@@ -2117,6 +2151,8 @@ void MainWindow::finishCommand(bool accepted) {
             break;
         case Command::Measure:
             break; // measuring changes nothing
+        case Command::Section:
+            break; // a view setting, handled below
         case Command::Draft:
             timeline.insert(std::make_unique<DraftFeature>(id, uniqueName("Draft"), m_draftParams));
             break;
@@ -2543,6 +2579,24 @@ void MainWindow::startDraft(const std::string& editFeatureId) {
     showPlaneChoices(m_commandFeatureId.empty());
     openCommandPanel();
     statusBar()->showMessage(tr("Draft: click the pull plane (a flat face or origin plane), then the faces to tilt"));
+}
+
+void MainWindow::startSection() {
+    if (busy()) {
+        return;
+    }
+    m_commandFeatureId.clear();
+    m_markerBeforeEdit = m_document.timeline().marker();
+    m_sectionParams = {};
+    m_sectionParams.offset = 0.0;
+    m_command = Command::Section;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Section Analysis"));
+    m_panelSelection = m_panel->addSelection(tr("Plane"));
+    m_panelSize = m_panel->addLength(tr("Offset"), m_sectionParams.offset);
+    showPlaneChoices();
+    openCommandPanel();
+    statusBar()->showMessage(tr("Section Analysis: click an origin plane, construction plane or flat face; set the offset"));
 }
 
 void MainWindow::startMeasure() {
@@ -3074,6 +3128,35 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
     if (pickingBody()) {
         return;
     }
+    if (m_command == Command::Section && pick) {
+        if (pick->layer == "planes" && pick->tag >= 0 && pick->tag < 3) {
+            const kernel::Plane planes[] = {kernel::Plane::xy(), kernel::Plane::xz(), kernel::Plane::yz()};
+            const char* names[] = {"XY", "XZ", "YZ"};
+            m_sectionParams.base = planes[pick->tag];
+            m_sectionParams.baseName = names[pick->tag];
+        } else if (pick->layer == "construction" && pick->tag >= 0 &&
+                   pick->tag < static_cast<int>(m_constructionIds.size())) {
+            const auto* f = dynamic_cast<const ConstructionPlaneFeature*>(
+                m_document.timeline().find(m_constructionIds[static_cast<std::size_t>(pick->tag)]));
+            if (f == nullptr) {
+                return;
+            }
+            m_sectionParams.base = f->plane();
+            m_sectionParams.baseName = f->name();
+        } else if (pick->layer == "body" && !pick->face.isNull()) {
+            const auto plane = kernel::planeOfFace(pick->face);
+            if (!plane) {
+                statusBar()->showMessage(tr("That face is not flat"), 4000);
+                return;
+            }
+            m_sectionParams.base = *plane;
+            m_sectionParams.baseName = "Face";
+        } else {
+            return;
+        }
+        updateCommandPreview();
+        return;
+    }
     if (m_command == Command::Plane) {
         // The plane to offset from: an origin plane, a construction plane or a flat face.
         if (!pick) {
@@ -3423,7 +3506,7 @@ void MainWindow::refreshSketchDisplay() {
             item.style.transparency = selected ? 0.3 : 0.65;
             item.style.color = selected ? kProfileSelected : kProfileIdle;
             // Not while choosing a plane: profiles are drawn on top and would win the pick.
-            item.style.pickable = !m_pickingPlane && m_command != Command::Plane;
+            item.style.pickable = !m_pickingPlane && m_command != Command::Plane && m_command != Command::Section;
             item.style.tag = static_cast<int>(m_profileTable.size());
             profiles.push_back(item);
             m_profileTable.push_back({sketch->id(), p.u, p.v});
@@ -3435,7 +3518,7 @@ void MainWindow::refreshSketchDisplay() {
     // Construction planes: translucent orange, like Fusion's; clickable while choosing a plane.
     std::vector<viewer::DisplayItem> planes;
     m_constructionIds.clear();
-    const bool choosing = m_pickingPlane || m_command == Command::Plane ||
+    const bool choosing = m_pickingPlane || m_command == Command::Plane || m_command == Command::Section ||
                           ((m_command == Command::Mirror || m_command == Command::Split || m_command == Command::Draft) &&
                            m_planesPickable) ||
                           (m_extrudePanel != nullptr && m_extrudePicksTarget);

@@ -1,8 +1,3 @@
-// Drives the real main window through a sketch -> extrude session with synthetic Qt input,
-// on the current display. Not part of ctest (needs a display and GL); run by hand:
-//   build/<preset>/tests/fission_gui_smoke [screenshot-dir]
-// Exits non-zero if the modelled result is wrong.
-
 #include "fission/features/BodyFeatures.h"
 #include "fission/features/ExtrudeFeature.h"
 #include "fission/features/SketchFeature.h"
@@ -327,22 +322,38 @@ int main(int argc, char* argv[]) {
     {
         auto* vp = window->viewport();
         const QPoint p(vp->width() / 2, vp->height() / 4);
-        QTimer::singleShot(400, [&menuShown, vp, p] {
+        // Poll for the menu (it can take a moment to map), then click its row straight away:
+        // anything else first (a screenshot) can make the window manager close the popup.
+        auto* poll = new QTimer(window);
+        int tries = 0;
+        QObject::connect(poll, &QTimer::timeout, [&menuShown, &tries, poll] {
             QWidget* popup = QApplication::activePopupWidget();
-            if (popup == nullptr || popup->objectName() != "MarkingMenu") {
+            if (popup == nullptr || popup->objectName() != "MarkingMenu" || !popup->isVisible()) {
+                if (++tries > 60) {
+                    poll->stop();
+                }
                 return;
             }
+            poll->stop();
             menuShown = true;
-            screenshot("5c-sketch-marking-menu");
             // Where the menu really put the row (it may not be centred on the cursor).
             const QPoint finishRow = static_cast<ui::MarkingMenu*>(popup)->itemRect("Finish Sketch").center();
             hover(popup, finishRow);
             QTest::mouseClick(popup, Qt::LeftButton, Qt::NoModifier, finishRow);
         });
+        poll->start(50);
+// Drives the real main window through a sketch -> extrude session with synthetic Qt input,
+// on the current display. Not part of ctest (needs a display and GL); run by hand:
+//   build/<preset>/tests/fission_gui_smoke [screenshot-dir]
+// Exits non-zero if the modelled result is wrong.
+
         hover(vp, p);
         QTest::mouseClick(vp, Qt::RightButton, Qt::NoModifier, p);
     }
-    QTest::qWait(900);
+    for (int i = 0; i < 40 && !menuShown; ++i) {
+        QTest::qWait(100);
+    }
+    QTest::qWait(500);
     bool finished = false;
     for (QAction* a : window->findChildren<QAction*>()) {
         if (a->text() == "FINISH SKETCH") {
@@ -792,6 +803,24 @@ int main(int argc, char* argv[]) {
         accept(measurePanel);
         ok = ok && w.document().timeline().size() == features; // measuring adds nothing
         (void)size;
+    }
+    // Section Analysis on the XZ plane, then off again.
+    {
+        trigger("Home");
+        QTest::qWait(300);
+        trigger("Section Analysis");
+        QTest::qWait(300);
+        QDialog* sectionPanel = panelTitled("Section Analysis");
+        click(at(30, 0, 90)); // the XZ origin plane, where nothing is in front of it
+        QTest::qWait(400);
+        accept(sectionPanel);
+        QTest::qWait(300);
+        screenshot("9m-section");
+        const bool on = window->viewport()->hasSection();
+        trigger("Section Analysis");
+        QTest::qWait(200);
+        std::printf("section: %s, then %s\n", on ? "on" : "NOT ON", window->viewport()->hasSection() ? "STILL ON" : "off");
+        ok = ok && on && !window->viewport()->hasSection();
     }
     const double savedVolume = kernel::volume(w.document().body());
 

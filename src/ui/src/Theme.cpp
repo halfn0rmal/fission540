@@ -477,6 +477,20 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["section"] = [](QPainter& p) {
+            // A block cut open, the cut face hatched.
+            block(p, {14, 29}, 18, 12, kFace);
+            p.setPen(pen(kRed, 1.3));
+            p.setBrush(QColor(240, 180, 170));
+            const QPolygonF cut{{14, 17}, {23, 12}, {23, 24}, {14, 29}};
+            p.drawPolygon(cut);
+            p.setBrush(Qt::NoBrush);
+            for (int i = 0; i < 4; ++i) {
+                p.drawLine(QPointF(14, 20 + i * 3.0), QPointF(23, 15 + i * 3.0));
+            }
+            p.setPen(pen(kOrange, 1.2, Qt::DashLine));
+            p.drawPolyline(QPolygonF{{24, 4}, {24, 27}});
+        };
         d["draft"] = [](QPainter& p) {
             // A block whose side leans in, with the pull arrow.
             p.setPen(pen(kInk, 1.3));

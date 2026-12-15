@@ -6,6 +6,7 @@
 #include <AIS_InteractiveContext.hxx>
 #include <AIS_Shape.hxx>
 #include <AIS_ViewController.hxx>
+#include <Graphic3d_ClipPlane.hxx>
 #include <V3d_View.hxx>
 #include <V3d_Viewer.hxx>
 
@@ -100,6 +101,10 @@ public:
     [[nodiscard]] VisualStyle visualStyle() const { return m_visualStyle; }
     void setNavMode(NavMode mode);
     [[nodiscard]] NavMode navMode() const { return m_navMode; }
+    // Fusion's Section Analysis: cuts the bodies away on the normal's side of the plane,
+    // capping the cut faces. Nothing: no section.
+    void setSection(const std::optional<kernel::Plane>& plane);
+    [[nodiscard]] bool hasSection() const { return !m_section.IsNull(); }
     void setOrthographic(bool orthographic);
     [[nodiscard]] bool isOrthographic() const;
     // Looks straight at the face of the body under a widget position. False if none.
@@ -184,6 +189,7 @@ private:
 
     std::optional<kernel::Plane> m_plane;
     kernel::Shape m_bodyShape;
+    Handle(Graphic3d_ClipPlane) m_section;
     bool m_bodyPickFaces = false;
     VisualStyle m_visualStyle = VisualStyle::ShadedWithEdges;
     NavMode m_navMode = NavMode::None;

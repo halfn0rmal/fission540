@@ -112,6 +112,7 @@ private:
     void startLoft(const std::string& editFeatureId = {});
     void startCombine(const std::string& editFeatureId = {});
     void startMeasure();
+    void startSection();
     void startDraft(const std::string& editFeatureId = {});
     void startSplit(const std::string& editFeatureId = {});
     void startScale(const std::string& editFeatureId = {});
@@ -211,6 +212,7 @@ private:
         Scale,
         Measure,
         Draft,
+        Section,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -233,6 +235,9 @@ private:
     bool m_combineHasTarget = false;
     bool m_planesPickable = false; // the origin planes shown can be clicked
     std::vector<kernel::Shape> m_measurePicks; // Measure: up to two edges or faces
+    features::ConstructionPlaneFeature::Params m_sectionParams; // Section Analysis: plane + offset
+    std::optional<kernel::Plane> m_section;                     // the section shown, if any
+    QAction* m_sectionAction = nullptr;
     features::SplitBodyFeature::Params m_splitParams;
     features::ScaleFeature::Params m_scaleParams;
     features::DraftFeature::Params m_draftParams;
