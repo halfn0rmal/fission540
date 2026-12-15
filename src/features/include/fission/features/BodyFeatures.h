@@ -97,6 +97,33 @@ private:
     Params m_params;
 };
 
+// Fusion's Draft: faces tilted by an angle for moulding, hinged where they meet the
+// neutral plane, whose normal is the pull direction.
+class DraftFeature : public core::Feature {
+public:
+    struct Params {
+        std::vector<kernel::Point3> faces;
+        std::string planeName = "XY";
+        kernel::Plane plane = kernel::Plane::xy();
+        double angle = 3.0; // degrees
+    };
+
+    DraftFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return "Draft"; }
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    static kernel::Shape apply(const kernel::Shape& body, const Params& params);
+    static std::vector<kernel::Shape> resolve(const kernel::Shape& body, const Params& params);
+
+protected:
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+
+private:
+    Params m_params;
+};
+
 // Fusion's Combine: a target body joined with, cut by, or intersected with tool bodies.
 class CombineFeature : public core::Feature {
 public:

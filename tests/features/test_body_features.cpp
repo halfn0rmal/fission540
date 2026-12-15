@@ -269,3 +269,15 @@ TEST_CASE("Measuring: lengths, areas, distances and angles", "[measure]") {
     CHECK_THAT(*kernel::angleBetween(edge, top), WithinAbs(0.0, 1e-9)); // the edge lies along the face
     CHECK_THAT(*kernel::angleBetween(edge, side), WithinAbs(std::numbers::pi / 2.0, 1e-9));
 }
+
+TEST_CASE("Draft tilts a side face about the neutral plane", "[body][draft]") {
+    features::DraftFeature::Params p;
+    p.faces = {{20.0, 5.0, 2.5}}; // the end face at x = 20
+    p.plane = kernel::Plane::xy(); // hinged at the bottom, pulled up
+    p.angle = 5.0;
+    const kernel::Shape out = features::DraftFeature::apply(box(), p);
+    CHECK(kernel::isValid(out));
+    // A wedge of 5 x (5 tan 5deg) / 2 over the 10 mm width comes off (or on).
+    const double wedge = 0.5 * 5.0 * 5.0 * std::tan(5.0 * std::numbers::pi / 180.0) * 10.0;
+    CHECK_THAT(std::abs(kernel::volume(out) - 1000.0), WithinRel(wedge, 1e-6));
+}

@@ -477,6 +477,20 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["draft"] = [](QPainter& p) {
+            // A block whose side leans in, with the pull arrow.
+            p.setPen(pen(kInk, 1.3));
+            p.setBrush(kFace);
+            p.drawPolygon(QPolygonF{{4, 28}, {22, 28}, {18, 10}, {4, 10}});
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 2.2));
+            p.drawLine(QPointF(22, 28), QPointF(18, 10));
+            p.setPen(pen(kOrange, 1.0, Qt::DashLine));
+            p.drawLine(QPointF(22, 28), QPointF(22, 8));
+            p.setPen(pen(kBlue, 1.6));
+            p.drawLine(QPointF(27, 26), QPointF(27, 8));
+            arrowHead(p, {27, 4}, {27, 9}, 4.0, kBlue);
+        };
         d["measure"] = [](QPainter& p) {
             // A ruler with a dimension arrow over it.
             p.setPen(pen(kInk, 1.3));

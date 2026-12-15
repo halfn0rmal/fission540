@@ -9,6 +9,7 @@
 #include "fission/io/DesignFile.h"
 #include "fission/kernel/Properties.h"
 #include "fission/ui/MainWindow.h"
+#include "fission/ui/MarkingMenu.h"
 #include "fission/ui/Theme.h"
 #include "fission/viewer/OcctViewport.h"
 
@@ -333,7 +334,8 @@ int main(int argc, char* argv[]) {
             }
             menuShown = true;
             screenshot("5c-sketch-marking-menu");
-            const QPoint finishRow = popup->mapFromGlobal(vp->mapToGlobal(p) + QPoint(0, 105 + 34 + 12));
+            // Where the menu really put the row (it may not be centred on the cursor).
+            const QPoint finishRow = static_cast<ui::MarkingMenu*>(popup)->itemRect("Finish Sketch").center();
             hover(popup, finishRow);
             QTest::mouseClick(popup, Qt::LeftButton, Qt::NoModifier, finishRow);
         });
@@ -743,6 +745,28 @@ int main(int argc, char* argv[]) {
         std::printf("look at %s\n", looked ? "worked" : "FAILED");
         ok = ok && looked;
     }
+    // Draft the plate's +x end face 3 degrees from the XY plane (picked first, then the face).
+    {
+        trigger("Home");
+        QTest::qWait(300);
+        const double before = kernel::volume(w.document().body());
+        trigger("&Draft");
+        QTest::qWait(300);
+        QDialog* draftPanel = panelTitled("Draft");
+        click(at(20, -80, 0)); // the XY origin plane, clear of the bodies
+        QTest::qWait(200);
+        click(at(50, 12.5, 10)); // the plate's end face
+        QTest::qWait(400);
+        screenshot("9l-draft");
+        accept(draftPanel);
+        const auto& tl4 = w.document().timeline();
+        const auto& last = tl4.at(tl4.size() - 1);
+        const double after = kernel::volume(w.document().body());
+        std::printf("draft: %s %s, volume change %.3f\n", last.typeName().c_str(),
+                    last.state() == core::FeatureState::Ok ? "ok" : last.errorMessage().c_str(), after - before);
+        ok = ok && last.typeName() == "Draft" && last.state() == core::FeatureState::Ok && std::abs(after - before) > 1.0;
+    }
+
     // Measure: the plate's top and the loft's top are both flat and level.
     {
         trigger("Home");
@@ -780,7 +804,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 20;
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 21;
     screenshot("8-reopened");
     QFile::remove(file);
 

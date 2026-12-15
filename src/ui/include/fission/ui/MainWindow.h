@@ -112,6 +112,7 @@ private:
     void startLoft(const std::string& editFeatureId = {});
     void startCombine(const std::string& editFeatureId = {});
     void startMeasure();
+    void startDraft(const std::string& editFeatureId = {});
     void startSplit(const std::string& editFeatureId = {});
     void startScale(const std::string& editFeatureId = {});
     // The bodies the running body command has picked (Move, Mirror, Split, Scale).
@@ -209,6 +210,7 @@ private:
         Split,
         Scale,
         Measure,
+        Draft,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -233,6 +235,7 @@ private:
     std::vector<kernel::Shape> m_measurePicks; // Measure: up to two edges or faces
     features::SplitBodyFeature::Params m_splitParams;
     features::ScaleFeature::Params m_scaleParams;
+    features::DraftFeature::Params m_draftParams;
     features::SweepFeature::Params m_sweepParams;
     // Sweep: pickable sketch curves shown, indexed by display tag.
     struct CurveEntry {

@@ -724,6 +724,25 @@ std::unique_ptr<core::Feature> readPressPull(const std::string& id, const std::s
     return std::make_unique<features::PressPullFeature>(id, name, p);
 }
 
+Json writeDraft(const features::DraftFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["faces"] = pointsJson(p.faces);
+    j["planeName"] = p.planeName;
+    j["plane"] = planeJson(p.plane);
+    j["angle"] = p.angle;
+    return j;
+}
+
+std::unique_ptr<core::Feature> readDraft(const std::string& id, const std::string& name, const Json& j) {
+    features::DraftFeature::Params p;
+    p.faces = readPoints(j.at("faces"));
+    p.planeName = j.string("planeName", "Plane");
+    p.plane = readPlane(j.at("plane"));
+    p.angle = j.at("angle").number();
+    return std::make_unique<features::DraftFeature>(id, name, p);
+}
+
 Json writeCombine(const features::CombineFeature& f) {
     const auto& p = f.params();
     Json j = Json::object();
@@ -845,6 +864,9 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* sw = dynamic_cast<const features::SweepFeature*>(&f)) {
             fj["type"] = "sweep";
             fj["sweep"] = writeSweep(*sw);
+        } else if (const auto* df = dynamic_cast<const features::DraftFeature*>(&f)) {
+            fj["type"] = "draft";
+            fj["draft"] = writeDraft(*df);
         } else if (const auto* cb = dynamic_cast<const features::CombineFeature*>(&f)) {
             fj["type"] = "combine";
             fj["combine"] = writeCombine(*cb);
@@ -943,6 +965,8 @@ void designFromJson(const std::string& text, core::Document& document) {
                 f = readLoft(id, name, fj.at("loft"));
             } else if (type == "sweep") {
                 f = readSweep(id, name, fj.at("sweep"));
+            } else if (type == "draft") {
+                f = readDraft(id, name, fj.at("draft"));
             } else if (type == "combine") {
                 f = readCombine(id, name, fj.at("combine"));
             } else if (type == "splitBody") {

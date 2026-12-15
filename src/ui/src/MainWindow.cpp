@@ -57,6 +57,7 @@ using features::LoftFeature;
 using features::CombineFeature;
 using features::SplitBodyFeature;
 using features::ScaleFeature;
+using features::DraftFeature;
 using features::SweepFeature;
 using features::DressUpFeature;
 using features::HoleFeature;
@@ -462,6 +463,11 @@ void MainWindow::createActions() {
     move->setShortcut(QKeySequence(Qt::Key_M));
     move->setToolTip(tr("Move, turn or copy bodies (M)"));
     connect(move, &QAction::triggered, this, [this] { startMove(); });
+    QAction* draftAction = modifyMenu->addAction(icon("draft"), tr("&Draft"));
+    draftAction->setToolTip(tr("Tilt faces for moulding, from a pull plane"));
+    connect(draftAction, &QAction::triggered, this, [this] { startDraft(); });
+    m_modelActions.push_back(draftAction);
+    connect(draftAction, &QAction::triggered, this, [this, draftAction] { m_lastModelCommand = draftAction; });
     QAction* combine = modifyMenu->addAction(icon("combine"), tr("C&ombine"));
     combine->setToolTip(tr("Join, cut or intersect bodies"));
     connect(combine, &QAction::triggered, this, [this] { startCombine(); });
@@ -521,8 +527,8 @@ void MainWindow::createActions() {
                  {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, nullptr, hole, nullptr, rectPattern,
                   circPattern, mirror, nullptr, box});
     ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, combine, move, parameters},
-                 {pressPull, fillet, chamfer, nullptr, shell, nullptr, combine, splitBody, scale, move, nullptr,
-                  parameters});
+                 {pressPull, fillet, chamfer, nullptr, shell, draftAction, nullptr, combine, splitBody, scale, move,
+                  nullptr, parameters});
     ribbon.group(tr("CONSTRUCT"), {offsetPlane}, {offsetPlane});
     ribbon.group(tr("INSERT"), {importAction}, {importAction});
     QAction* measure = new QAction(icon("measure"), tr("Measure"), this);
@@ -991,7 +997,13 @@ void MainWindow::showPlaneChoices(bool pickable) {
         item.style.tag = i;
         planes.push_back(item);
     }
-    m_viewport->setLayer("planes", planes);
+    // Shown only while a plane is being chosen, as in Fusion; otherwise they would sit
+    // over the model.
+    if (pickable) {
+        m_viewport->setLayer("planes", planes);
+    } else {
+        m_viewport->clearLayer("planes");
+    }
     m_planesPickable = pickable;
     m_viewport->setBody(m_document.body(), true);
 }
@@ -1602,6 +1614,10 @@ void MainWindow::readCommandPanel() {
         m_combineParams.keepTools = m_panelChoices[2]->currentIndex() == 1;
         return;
     }
+    if (m_command == Command::Draft) {
+        m_draftParams.angle = m_panelSize->value();
+        return;
+    }
     if (m_command == Command::Scale) {
         m_scaleParams.factor = m_panelSize->value();
         m_scaleParams.aboutOrigin = m_panelChoices[0]->currentIndex() == 1;
@@ -1825,8 +1841,9 @@ void MainWindow::updateCommandPreview() {
         return;
     }
     if (m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull ||
-        m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale) {
-        if (m_command == Command::Mirror || m_command == Command::Split) {
+        m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale ||
+        m_command == Command::Draft) {
+        if (m_command == Command::Mirror || m_command == Command::Split || m_command == Command::Draft) {
             // Planes can be clicked only while the panel picks the plane; else bodies win.
             const bool planeMode = m_panelChoices[0]->currentIndex() == 1;
             if (planeMode != m_planesPickable) {
@@ -1847,6 +1864,8 @@ void MainWindow::updateCommandPreview() {
                 result = SplitBodyFeature::apply(m_commandInput, m_splitParams);
             } else if (m_command == Command::Scale) {
                 result = ScaleFeature::apply(m_commandInput, m_scaleParams);
+            } else if (m_command == Command::Draft) {
+                result = DraftFeature::apply(m_commandInput, m_draftParams);
             } else {
                 result = PressPullFeature::apply(m_commandInput, m_pressParams);
             }
@@ -1855,6 +1874,7 @@ void MainWindow::updateCommandPreview() {
         } catch (const std::exception& e) {
             m_viewport->setBody(m_commandInput, true);
             const bool nothing = m_command == Command::PressPull ? m_pressParams.faces.empty()
+                                 : m_command == Command::Draft   ? m_draftParams.faces.empty()
                                  : m_command == Command::Combine ? !m_combineHasTarget || m_combineParams.tools.empty()
                                                                  : pickedBodies()->empty();
             m_panel->setMessage(nothing ? QString() : QString::fromUtf8(e.what()));
@@ -2032,6 +2052,9 @@ void MainWindow::finishCommand(bool accepted) {
                       ? tr("Combine cancelled: pick a target body and tool bodies")
                       : QString();
         break;
+    case Command::Draft:
+        problem = m_draftParams.faces.empty() ? tr("Draft cancelled: no faces were selected") : QString();
+        break;
     case Command::Split:
         problem = m_splitParams.bodies.empty() ? tr("Split Body cancelled: no bodies were selected") : QString();
         break;
@@ -2094,6 +2117,9 @@ void MainWindow::finishCommand(bool accepted) {
             break;
         case Command::Measure:
             break; // measuring changes nothing
+        case Command::Draft:
+            timeline.insert(std::make_unique<DraftFeature>(id, uniqueName("Draft"), m_draftParams));
+            break;
         case Command::Split:
             timeline.insert(std::make_unique<SplitBodyFeature>(id, uniqueName("SplitBody"), m_splitParams));
             break;
@@ -2140,6 +2166,8 @@ void MainWindow::finishCommand(bool accepted) {
                 pp->setParams(m_pressParams);
             } else if (auto* lo = dynamic_cast<LoftFeature*>(f)) {
                 lo->setParams(m_loftParams);
+            } else if (auto* df = dynamic_cast<DraftFeature*>(f)) {
+                df->setParams(m_draftParams);
             } else if (auto* cb = dynamic_cast<CombineFeature*>(f)) {
                 cb->setParams(m_combineParams);
             } else if (auto* spf = dynamic_cast<SplitBodyFeature*>(f)) {
@@ -2323,7 +2351,7 @@ void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& edit
 bool MainWindow::pickingBody() const {
     return m_command == Command::DressUp || m_command == Command::Move || m_command == Command::Mirror ||
            m_command == Command::PressPull || m_command == Command::Combine || m_command == Command::Split ||
-           m_command == Command::Scale || m_command == Command::Measure;
+           m_command == Command::Scale || m_command == Command::Measure || m_command == Command::Draft;
 }
 
 std::vector<kernel::Point3>* MainWindow::pickedBodies() {
@@ -2476,6 +2504,45 @@ void MainWindow::startPressPull(const std::string& editFeatureId) {
     m_panelSize->setSingleStep(0.5);
     openCommandPanel();
     statusBar()->showMessage(tr("Press Pull: click faces, then type how far to move them (negative pushes in)"));
+}
+
+void MainWindow::startDraft(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<DraftFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_draftParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_draftParams = {};
+    }
+    if (noBody(m_document.body())) {
+        if (!m_commandFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(tr("There is no body to draft yet"), 6000);
+        return;
+    }
+    m_commandInput = m_document.body();
+    m_command = Command::Draft;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Draft"));
+    m_panelLabels = {m_panel->addSelection(tr("Pull plane"))};
+    m_panelLabels[0]->setText(QString::fromStdString(m_draftParams.planeName));
+    m_panelSelection = m_panel->addSelection(tr("Faces"));
+    // As in Fusion: the plane first (when new), then the faces.
+    m_panelChoices = {m_panel->addChoice(tr("Clicking a face picks"), {tr("Faces"), tr("Pull plane")},
+                                         m_commandFeatureId.empty() ? 1 : 0)};
+    m_panelSize = m_panel->addAngle(tr("Angle"), m_draftParams.angle);
+    m_panelSize->setRange(-89.0, 89.0);
+    showPlaneChoices(m_commandFeatureId.empty());
+    openCommandPanel();
+    statusBar()->showMessage(tr("Draft: click the pull plane (a flat face or origin plane), then the faces to tilt"));
 }
 
 void MainWindow::startMeasure() {
@@ -2668,8 +2735,8 @@ void MainWindow::startSweep(const std::string& editFeatureId) {
 
 void MainWindow::bodyCommandClick(const kernel::Point3& at) {
     const double reach = std::max(8.0 * m_viewport->pixelSize(), 1e-3);
-    if (m_command == Command::PressPull) {
-        auto& refs = m_pressParams.faces;
+    if (m_command == Command::PressPull || m_command == Command::Draft) {
+        auto& refs = m_command == Command::Draft ? m_draftParams.faces : m_pressParams.faces;
         const auto face = kernel::findFace(m_commandInput, at, reach);
         if (!face) {
             return;
@@ -2717,9 +2784,13 @@ void MainWindow::bodyCommandClick(const kernel::Point3& at) {
 void MainWindow::showBodySelection() {
     std::vector<viewer::DisplayItem> picked;
     int count = 0;
-    if (m_command == Command::PressPull) {
+    if (m_command == Command::PressPull || m_command == Command::Draft) {
         try {
-            for (const kernel::Shape& f : PressPullFeature::resolve(m_commandInput, m_pressParams)) {
+            PressPullFeature::Params faces = m_pressParams;
+            if (m_command == Command::Draft) {
+                faces.faces = m_draftParams.faces;
+            }
+            for (const kernel::Shape& f : PressPullFeature::resolve(m_commandInput, faces)) {
                 viewer::DisplayItem item;
                 item.shape = f;
                 item.style.color = kPickHighlight;
@@ -2791,6 +2862,8 @@ void MainWindow::editFeature(std::size_t index) {
         startPressPull(feature.id());
     } else if (dynamic_cast<const LoftFeature*>(&feature) != nullptr) {
         startLoft(feature.id());
+    } else if (dynamic_cast<const DraftFeature*>(&feature) != nullptr) {
+        startDraft(feature.id());
     } else if (dynamic_cast<const CombineFeature*>(&feature) != nullptr) {
         startCombine(feature.id());
     } else if (dynamic_cast<const SplitBodyFeature*>(&feature) != nullptr) {
@@ -2923,7 +2996,7 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
         }
         return;
     }
-    if ((m_command == Command::Mirror || m_command == Command::Split) && pick) {
+    if ((m_command == Command::Mirror || m_command == Command::Split || m_command == Command::Draft) && pick) {
         // An origin or construction plane sets the mirror plane; so does a flat face while
         // the panel is set to pick the plane.
         const bool pickingPlane = m_panelChoices[0]->currentIndex() == 1;
@@ -2948,6 +3021,14 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
                 statusBar()->showMessage(tr("That face is not flat"), 4000);
                 return;
             }
+        }
+        if (plane && m_command == Command::Draft) {
+            m_draftParams.plane = *plane;
+            m_draftParams.planeName = name;
+            m_panelLabels[0]->setText(QString::fromStdString(name));
+            m_panelChoices[0]->setCurrentIndex(0); // faces next
+            updateCommandPreview();
+            return;
         }
         if (plane && m_command == Command::Split) {
             m_splitParams.plane = *plane;
@@ -2984,7 +3065,8 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
         return;
     }
     if ((m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull ||
-         m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale) &&
+         m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale ||
+         m_command == Command::Draft) &&
         pick && pick->layer == "body" && pick->point) {
         bodyCommandClick(*pick->point);
         return;
@@ -3354,7 +3436,8 @@ void MainWindow::refreshSketchDisplay() {
     std::vector<viewer::DisplayItem> planes;
     m_constructionIds.clear();
     const bool choosing = m_pickingPlane || m_command == Command::Plane ||
-                          ((m_command == Command::Mirror || m_command == Command::Split) && m_planesPickable) ||
+                          ((m_command == Command::Mirror || m_command == Command::Split || m_command == Command::Draft) &&
+                           m_planesPickable) ||
                           (m_extrudePanel != nullptr && m_extrudePicksTarget);
     const double size = std::max(20.0, kernel::boundingSize(m_document.body()) * 0.45);
     for (std::size_t i = 0; i < timeline.marker() && i < timeline.size(); ++i) {
@@ -3425,6 +3508,9 @@ void MainWindow::refreshPanels() {
         }
         if (type == "Combine") {
             return icon("combine");
+        }
+        if (type == "Draft") {
+            return icon("draft");
         }
         if (type == "Split Body") {
             return icon("splitBody");

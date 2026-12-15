@@ -142,6 +142,15 @@ void MarkingMenu::popupAt(QPoint globalPos) {
     m_hover = target(mapFromGlobal(QCursor::pos()).toPointF());
 }
 
+QRect MarkingMenu::itemRect(const QString& text) const {
+    for (std::size_t i = 0; i < m_items.size() && i < m_itemRects.size(); ++i) {
+        if (!m_items[i].separator && m_items[i].text == text) {
+            return m_itemRects[i].toRect();
+        }
+    }
+    return {};
+}
+
 std::optional<int> MarkingMenu::target(QPointF pos) const {
     for (std::size_t i = 0; i < m_itemRects.size(); ++i) {
         if (m_itemRects[i].contains(pos)) {

@@ -71,6 +71,10 @@ Shape scaled(const Shape& shape, Point3 centre, double factor);
 // The pieces of a solid on either side of a plane (one piece if the plane misses it).
 std::vector<Shape> splitByPlane(const Shape& solid, Point3 origin, Vec3 normal);
 
+// Tilts faces of the body by `angle` radians about where they cross the neutral plane
+// (through `origin`, pull direction `normal`), as Fusion's Draft does for moulded parts.
+Shape draft(const Shape& body, const std::vector<Shape>& faces, Point3 origin, Vec3 normal, double angle);
+
 // Fuses solids into one shape (a compound of the pieces if they do not touch).
 Shape fuseAll(const std::vector<Shape>& shapes);
 

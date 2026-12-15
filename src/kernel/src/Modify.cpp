@@ -5,6 +5,7 @@
 #include "fission/kernel/occt/Native.h"
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepOffsetAPI_DraftAngle.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -671,6 +672,35 @@ std::vector<Shape> splitByPlane(const Shape& solid, Point3 origin, Vec3 normal) 
         return pieces;
     } catch (const Standard_Failure& e) {
         throw KernelError(std::string("The body could not be split: ") + e.GetMessageString());
+    }
+}
+
+Shape draft(const Shape& body, const std::vector<Shape>& faces, Point3 origin, Vec3 normal, double angle) {
+    if (faces.empty()) {
+        throw KernelError("No faces selected");
+    }
+    if (std::abs(angle) >= std::numbers::pi / 2.0) {
+        throw KernelError("The draft angle must be less than 90 degrees");
+    }
+    try {
+        const gp_Dir pull(normal.x, normal.y, normal.z);
+        const gp_Pln neutral(toPnt(origin), pull);
+        return perSolid(body, faces, TopAbs_FACE, [&](const TopoDS_Shape& solid, const auto& mine) {
+            BRepOffsetAPI_DraftAngle make(solid);
+            for (const TopoDS_Shape& f : mine) {
+                make.Add(TopoDS::Face(f), pull, angle, neutral);
+                if (!make.AddDone()) {
+                    throw KernelError("A face cannot be drafted from that plane (is it parallel to the pull?)");
+                }
+            }
+            make.Build();
+            if (!make.IsDone()) {
+                throw KernelError("The draft could not be made");
+            }
+            return make.Shape();
+        });
+    } catch (const Standard_Failure& e) {
+        throw KernelError(std::string("The draft could not be made: ") + e.GetMessageString());
     }
 }
 

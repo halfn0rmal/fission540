@@ -40,6 +40,9 @@ public:
 
     // Shows the menu centred on `globalPos`; deletes itself when closed.
     void popupAt(QPoint globalPos);
+    // Where the list item with this text is, in the menu's coordinates (empty if none).
+    // For tests and accessibility tools.
+    [[nodiscard]] QRect itemRect(const QString& text) const;
 
 protected:
     void paintEvent(QPaintEvent* event) override;

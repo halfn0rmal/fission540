@@ -159,6 +159,25 @@ kernel::Shape PressPullFeature::execute(const kernel::Shape& input, const core::
     return apply(input, m_params);
 }
 
+// --- Draft ----------------------------------------------------------------------------
+
+DraftFeature::DraftFeature(std::string id, std::string name, Params params)
+    : core::Feature(std::move(id), std::move(name)), m_params(std::move(params)) {}
+
+std::vector<kernel::Shape> DraftFeature::resolve(const kernel::Shape& body, const Params& p) {
+    PressPullFeature::Params as;
+    as.faces = p.faces;
+    return PressPullFeature::resolve(body, as);
+}
+
+kernel::Shape DraftFeature::apply(const kernel::Shape& body, const Params& p) {
+    return kernel::draft(body, resolve(body, p), p.plane.origin, p.plane.normal, p.angle * std::numbers::pi / 180.0);
+}
+
+kernel::Shape DraftFeature::execute(const kernel::Shape& input, const core::ComputeContext& /*context*/) {
+    return apply(input, m_params);
+}
+
 // --- Combine --------------------------------------------------------------------------
 
 CombineFeature::CombineFeature(std::string id, std::string name, Params params)
