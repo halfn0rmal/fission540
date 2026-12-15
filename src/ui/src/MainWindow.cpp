@@ -505,6 +505,14 @@ void MainWindow::createActions() {
     auto* escape = new QAction(this);
     escape->setShortcut(QKeySequence(Qt::Key_Escape));
     connect(escape, &QAction::triggered, this, [this] {
+        if (m_viewport->navMode() != viewer::OcctViewport::NavMode::None) {
+            m_viewport->setNavMode(viewer::OcctViewport::NavMode::None);
+            for (QAction* a : m_navActions) {
+                const QSignalBlocker block(a);
+                a->setChecked(false);
+            }
+            return;
+        }
         if (m_sketchEditor != nullptr) {
             m_sketchEditor->cancel();
         } else if (m_extrudePanel != nullptr) {
@@ -737,14 +745,92 @@ void MainWindow::createTimeline() {
     connect(m_timeline, &QWidget::customContextMenuRequested, this, &MainWindow::onTimelineMenu);
     row->addWidget(m_timeline, 1);
 
-    for (QAction* a : {m_fitAction, m_homeAction}) {
+    // Fusion's navigation bar: left-drag tools, Look At, Fit, Home and Display Settings.
+    auto* navGroup = new QActionGroup(this);
+    navGroup->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
+    using Nav = viewer::OcctViewport::NavMode;
+    auto navTool = [this, navGroup](const QString& text, const char* iconName, Nav mode, const QString& tip) {
+        auto* a = new QAction(icon(iconName), text, this);
+        a->setCheckable(true);
+        a->setToolTip(tip);
+        navGroup->addAction(a);
+        connect(a, &QAction::toggled, this, [this, a, mode](bool on) {
+            if (on) {
+                m_viewport->setNavMode(mode);
+            } else if (m_viewport->navMode() == mode) {
+                m_viewport->setNavMode(Nav::None);
+            }
+            (void)a;
+        });
+        return a;
+    };
+    QAction* orbit = navTool(tr("Orbit"), "orbit", Nav::Orbit, tr("Orbit: drag to turn the view (Esc to stop)"));
+    QAction* pan = navTool(tr("Pan"), "pan", Nav::Pan, tr("Pan: drag to move the view (Esc to stop)"));
+    QAction* zoom = navTool(tr("Zoom"), "zoom", Nav::Zoom, tr("Zoom: drag up and down (Esc to stop)"));
+    QAction* lookAt = navTool(tr("Look At"), "lookAt", Nav::LookAt, tr("Look At: click a face to look straight at it"));
+    m_navActions = {orbit, pan, zoom, lookAt};
+    connect(m_viewport, &viewer::OcctViewport::navModeChanged, this, [this](Nav mode) {
+        if (mode == Nav::None) {
+            for (QAction* a : m_navActions) {
+                const QSignalBlocker block(a);
+                a->setChecked(false);
+            }
+        }
+    });
+
+    auto* display = new QMenu(tr("Display Settings"), this);
+    auto* styleMenu = display->addMenu(tr("Visual Style"));
+    auto* styles = new QActionGroup(this);
+    using Style = viewer::OcctViewport::VisualStyle;
+    for (const auto& [text, style] : {std::pair{tr("Shaded with Visible Edges"), Style::ShadedWithEdges},
+                                      std::pair{tr("Shaded"), Style::Shaded},
+                                      std::pair{tr("Wireframe"), Style::Wireframe}}) {
+        QAction* a = styleMenu->addAction(text);
+        a->setCheckable(true);
+        a->setChecked(style == Style::ShadedWithEdges);
+        styles->addAction(a);
+        const Style st = style;
+        connect(a, &QAction::triggered, this, [this, st] { m_viewport->setVisualStyle(st); });
+    }
+    auto* cameraMenu = display->addMenu(tr("Camera"));
+    auto* cameras = new QActionGroup(this);
+    for (const auto& [text, ortho] : {std::pair{tr("Perspective"), false}, std::pair{tr("Orthographic"), true}}) {
+        QAction* a = cameraMenu->addAction(text);
+        a->setCheckable(true);
+        a->setChecked(!ortho);
+        cameras->addAction(a);
+        const bool o = ortho;
+        connect(a, &QAction::triggered, this, [this, o] { m_viewport->setOrthographic(o); });
+    }
+
+    auto navButton = [bar, row](QAction* a) {
         auto* b = new QToolButton(bar);
         b->setDefaultAction(a);
         b->setIconSize(QSize(18, 18));
         b->setAutoRaise(true);
         b->setProperty("timelineControl", true);
         row->addWidget(b);
+        return b;
+    };
+    auto separator = [bar, row] {
+        auto* line = new QFrame(bar);
+        line->setFrameShape(QFrame::VLine);
+        line->setObjectName("navSeparator");
+        row->addWidget(line);
+    };
+    separator();
+    for (QAction* a : {orbit, pan, zoom, lookAt}) {
+        navButton(a);
     }
+    separator();
+    for (QAction* a : {m_fitAction, m_homeAction}) {
+        navButton(a);
+    }
+    separator();
+    QAction* displayAction = new QAction(icon("display"), tr("Display Settings"), this);
+    displayAction->setMenu(display);
+    QToolButton* displayButton = navButton(displayAction);
+    displayButton->setPopupMode(QToolButton::InstantPopup);
 
     auto* dock = new QDockWidget(tr("Timeline"), this);
     dock->setObjectName("timeline");

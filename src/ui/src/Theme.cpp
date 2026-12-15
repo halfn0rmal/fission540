@@ -477,6 +477,61 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["orbit"] = [](QPainter& p) {
+            // A globe with an arrow round it.
+            p.setPen(pen(kInk, 1.4));
+            p.drawEllipse(QPointF(16, 16), 9, 9);
+            p.drawEllipse(QRectF(11, 7, 10, 18));
+            p.setPen(pen(kBlue, 1.8));
+            QPainterPath arc;
+            arc.arcMoveTo(QRectF(3, 9, 26, 14), 200);
+            arc.arcTo(QRectF(3, 9, 26, 14), 200, 220);
+            p.drawPath(arc);
+            arrowHead(p, {27.5, 13}, {25, 18.5}, 4.2, kBlue);
+        };
+        d["pan"] = [](QPainter& p) {
+            // An open hand: palm and fingers.
+            p.setPen(pen(kInk, 1.4));
+            p.setBrush(kFace);
+            QPainterPath hand;
+            hand.addRoundedRect(QRectF(9, 15, 14, 12), 4, 4);
+            p.drawPath(hand);
+            for (int i = 0; i < 4; ++i) {
+                p.drawRoundedRect(QRectF(9.5 + i * 3.4, 6 + (i == 0 || i == 3 ? 3 : 0), 3, 11), 1.5, 1.5);
+            }
+            p.drawRoundedRect(QRectF(4.5, 16, 6, 3), 1.5, 1.5);
+            p.setBrush(Qt::NoBrush);
+        };
+        d["zoom"] = [](QPainter& p) {
+            p.setPen(pen(kInk, 1.8));
+            p.drawEllipse(QPointF(13, 13), 8, 8);
+            p.setPen(pen(kInk, 3.0));
+            p.drawLine(QPointF(19, 19), QPointF(27, 27));
+            p.setPen(pen(kBlue, 1.8));
+            p.drawLine(QPointF(9, 13), QPointF(17, 13));
+            p.drawLine(QPointF(13, 9), QPointF(13, 17));
+        };
+        d["lookAt"] = [](QPainter& p) {
+            // A face seen square on, with an eye-line arrow onto it.
+            p.setPen(pen(kInk, 1.4));
+            p.setBrush(kLightBlue);
+            p.drawRect(QRectF(13, 6, 15, 20));
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.8));
+            p.drawLine(QPointF(3, 16), QPointF(11, 16));
+            arrowHead(p, {13, 16}, {8, 16}, 4.2, kBlue);
+        };
+        d["display"] = [](QPainter& p) {
+            // A monitor.
+            p.setPen(pen(kInk, 1.6));
+            p.setBrush(kFace);
+            p.drawRoundedRect(QRectF(4, 6, 24, 16), 2, 2);
+            p.setBrush(kLightBlue);
+            p.drawRect(QRectF(7, 9, 18, 10));
+            p.setBrush(Qt::NoBrush);
+            p.drawLine(QPointF(16, 22), QPointF(16, 26));
+            p.drawLine(QPointF(10, 27), QPointF(22, 27));
+        };
         d["parameters"] = [](QPainter& p) {
             // "fx" over a small table.
             p.setPen(pen(kInk, 1.2));
@@ -706,6 +761,7 @@ QStatusBar::item { border: none; }
 QToolTip { background: #ffffff; color: #333333; border: 1px solid #c0c0c0; padding: 4px; }
 QDialog { background: #f5f5f5; }
 QDialog#featurePanel { background: #fafafa; }
+QFrame#navSeparator { color: #d3d7dc; margin: 5px 3px; }
 QLabel#featurePanelTitle { background: #eceef1; border-bottom: 1px solid #d5d9de; padding: 7px 12px; font-size: 11px; font-weight: 700; color: #3a3f45; }
 QLabel#featurePanelSelection { color: #0696d7; }
 QLabel#featurePanelMessage { color: #c03030; }

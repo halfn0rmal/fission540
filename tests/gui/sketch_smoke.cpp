@@ -646,6 +646,23 @@ int main(int argc, char* argv[]) {
         QTest::qWait(300);
         ok = ok && w.document().parameters().list().size() == 1;
     }
+    // Navigation bar: Look At a face, then the visual styles.
+    {
+        trigger("Home");
+        QTest::qWait(300);
+        trigger("Look At");
+        click(at(10, 5, 20));
+        QTest::qWait(300);
+        const bool looked = window->viewport()->navMode() == viewer::OcctViewport::NavMode::None;
+        screenshot("9g-look-at");
+        window->viewport()->setVisualStyle(viewer::OcctViewport::VisualStyle::Wireframe);
+        trigger("Home");
+        QTest::qWait(300);
+        screenshot("9h-wireframe");
+        window->viewport()->setVisualStyle(viewer::OcctViewport::VisualStyle::ShadedWithEdges);
+        std::printf("look at %s\n", looked ? "worked" : "FAILED");
+        ok = ok && looked;
+    }
     const double savedVolume = kernel::volume(w.document().body());
 
     // Save, reopen, and check the design rebuilds the same.

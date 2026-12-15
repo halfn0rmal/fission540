@@ -160,6 +160,7 @@ private:
     QAction* m_planeAction = nullptr;
     QAction* m_moveAction = nullptr;
     QAction* m_undoAction = nullptr;
+    std::vector<QAction*> m_navActions; // Orbit, Pan, Zoom, Look At
     QAction* m_redoAction = nullptr;
     std::vector<std::string> m_undoStack;
     std::vector<std::string> m_redoStack;

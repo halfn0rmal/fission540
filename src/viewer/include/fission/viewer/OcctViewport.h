@@ -35,6 +35,8 @@ struct DisplayStyle {
     // Pick individual faces rather than the whole shape (Pick::face is set).
     bool pickFaces = false;
     int tag = -1;
+    // Shaded items: draw the face boundaries (edges) too.
+    bool edges = true;
 };
 
 struct DisplayItem {
@@ -77,8 +79,31 @@ public:
     explicit OcctViewport(QWidget* parent = nullptr);
     ~OcctViewport() override;
 
+    // Fusion's Display Settings > Visual Style.
+    enum class VisualStyle {
+        ShadedWithEdges,
+        Shaded,
+        Wireframe,
+    };
+    // What a left drag does (the navigation bar's tools); None: select as usual.
+    enum class NavMode {
+        None,
+        Orbit,
+        Pan,
+        Zoom,
+        LookAt, // the next click on a face looks straight at it
+    };
+
     // Replaces the displayed body (layer "body"); its faces can be made pickable.
     void setBody(const kernel::Shape& body, bool pickFaces = false);
+    void setVisualStyle(VisualStyle style);
+    [[nodiscard]] VisualStyle visualStyle() const { return m_visualStyle; }
+    void setNavMode(NavMode mode);
+    [[nodiscard]] NavMode navMode() const { return m_navMode; }
+    void setOrthographic(bool orthographic);
+    [[nodiscard]] bool isOrthographic() const;
+    // Looks straight at the face of the body under a widget position. False if none.
+    bool lookAtFaceAt(const QPoint& pos);
     void fitAll();
     // Isometric view of everything.
     void homeView();
@@ -116,6 +141,8 @@ signals:
     // A right click (press and release without dragging; a right-drag orbits). In plane
     // input it is then also reported as planePressed/planeReleased with Qt::RightButton.
     void rightClicked(QPoint pos, Qt::KeyboardModifiers modifiers);
+    // The navigation mode ended by itself (Look At after its click).
+    void navModeChanged(fission::viewer::OcctViewport::NavMode mode);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -156,6 +183,10 @@ private:
     std::map<QString, PendingLayer> m_pending; // set before the view existed
 
     std::optional<kernel::Plane> m_plane;
+    kernel::Shape m_bodyShape;
+    bool m_bodyPickFaces = false;
+    VisualStyle m_visualStyle = VisualStyle::ShadedWithEdges;
+    NavMode m_navMode = NavMode::None;
     Graphic3d_Camera::Projection m_savedProjection = Graphic3d_Camera::Projection_Perspective;
     double m_gridStep = 0.0;
     QPoint m_pressPos;

@@ -3,6 +3,9 @@
 #include "fission/kernel/occt/Native.h"
 
 #include <AIS_TextLabel.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
 #include <Aspect_Grid.hxx>
 #include <AIS_ViewCube.hxx>
 #include <V3d_AmbientLight.hxx>
@@ -191,18 +194,123 @@ void OcctViewport::initViewer() {
 }
 
 void OcctViewport::setBody(const kernel::Shape& body, bool pickFaces) {
+    m_bodyShape = body;
+    m_bodyPickFaces = pickFaces;
     if (body.isNull()) {
         clearLayer("body");
         return;
     }
     DisplayItem item;
     item.shape = body;
-    item.style.shaded = true;
+    item.style.shaded = m_visualStyle != VisualStyle::Wireframe;
+    item.style.edges = m_visualStyle == VisualStyle::ShadedWithEdges;
     item.style.onTop = false;
-    item.style.color = QColor(196, 201, 208);
+    item.style.color = m_visualStyle == VisualStyle::Wireframe ? QColor(60, 64, 70) : QColor(196, 201, 208);
+    item.style.lineWidth = 1.2;
     item.style.pickable = pickFaces;
     item.style.pickFaces = pickFaces;
     setLayer("body", {item});
+}
+
+void OcctViewport::setVisualStyle(VisualStyle style) {
+    if (style == m_visualStyle) {
+        return;
+    }
+    m_visualStyle = style;
+    setBody(m_bodyShape, m_bodyPickFaces);
+}
+
+void OcctViewport::setNavMode(NavMode mode) {
+    m_navMode = mode;
+    configureMouseGestures();
+    switch (mode) {
+    case NavMode::Orbit:
+        myMouseGestureMap.Bind(Aspect_VKeyMouse_LeftButton, AIS_MouseGesture_RotateOrbit);
+        break;
+    case NavMode::Pan:
+        myMouseGestureMap.Bind(Aspect_VKeyMouse_LeftButton, AIS_MouseGesture_Pan);
+        break;
+    case NavMode::Zoom:
+        myMouseGestureMap.Bind(Aspect_VKeyMouse_LeftButton, AIS_MouseGesture_Zoom);
+        break;
+    case NavMode::None:
+    case NavMode::LookAt:
+        break;
+    }
+    setCursor(mode == NavMode::None ? Qt::ArrowCursor : mode == NavMode::LookAt ? Qt::PointingHandCursor : Qt::SizeAllCursor);
+}
+
+void OcctViewport::setOrthographic(bool orthographic) {
+    if (m_view.IsNull()) {
+        return;
+    }
+    const auto projection = orthographic ? Graphic3d_Camera::Projection_Orthographic : Graphic3d_Camera::Projection_Perspective;
+    if (m_plane) {
+        m_savedProjection = projection; // sketching stays orthographic; applied when it ends
+        return;
+    }
+    m_view->Camera()->SetProjectionType(projection);
+    m_view->Redraw();
+    update();
+}
+
+bool OcctViewport::isOrthographic() const {
+    if (m_plane) {
+        return m_savedProjection == Graphic3d_Camera::Projection_Orthographic;
+    }
+    return !m_view.IsNull() && m_view->Camera()->ProjectionType() == Graphic3d_Camera::Projection_Orthographic;
+}
+
+bool OcctViewport::lookAtFaceAt(const QPoint& pos) {
+    if (m_view.IsNull() || m_bodyShape.isNull()) {
+        return false;
+    }
+    const Graphic3d_Vec2i px = toPixels(QPointF(pos));
+    double x = 0, y = 0, z = 0, dx = 0, dy = 0, dz = 0;
+    m_view->ConvertWithProj(px.x(), px.y(), x, y, z, dx, dy, dz);
+    const gp_Lin ray(gp_Pnt(x, y, z), gp_Dir(dx, dy, dz));
+    IntCurvesFace_ShapeIntersector hits;
+    hits.Load(kernel::occt::native(m_bodyShape), 1e-6);
+    hits.Perform(ray, -1e12, 1e12);
+    if (!hits.IsDone() || hits.NbPnt() == 0) {
+        return false;
+    }
+    // The hit nearest the eye: the smallest parameter along the ray (which points away).
+    int best = 1;
+    for (int i = 2; i <= hits.NbPnt(); ++i) {
+        if (hits.WParameter(i) < hits.WParameter(best)) {
+            best = i;
+        }
+    }
+    const TopoDS_Face& face = hits.Face(best);
+    BRepAdaptor_Surface surface(face);
+    gp_Pnt p;
+    gp_Vec du;
+    gp_Vec dv;
+    surface.D1(hits.UParameter(best), hits.VParameter(best), p, du, dv);
+    gp_Vec n = du.Crossed(dv);
+    if (n.Magnitude() < 1e-12) {
+        return false;
+    }
+    if (face.Orientation() == TopAbs_REVERSED) {
+        n.Reverse();
+    }
+    // Face the side the camera is on.
+    if (n.Dot(gp_Vec(dx, dy, dz)) > 0.0) {
+        n.Reverse();
+    }
+    n.Normalize();
+    m_view->SetProj(n.X(), n.Y(), n.Z());
+    if (std::abs(n.Z()) > 0.99) {
+        m_view->SetUp(0.0, 1.0, 0.0);
+    } else {
+        m_view->SetUp(0.0, 0.0, 1.0);
+    }
+    Bnd_Box box;
+    BRepBndLib::Add(face, box);
+    m_view->FitAll(box, 0.15);
+    update();
+    return true;
 }
 
 void OcctViewport::removeLayer(const QString& layer) {
@@ -269,7 +377,7 @@ void OcctViewport::setLayer(const QString& layer, const std::vector<DisplayItem>
             material.SetEmissiveColor(Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_RGB));
             material.SetShininess(0.45f);
             obj->SetMaterial(material);
-            drawer->SetFaceBoundaryDraw(true);
+            drawer->SetFaceBoundaryDraw(st.edges);
             drawer->SetFaceBoundaryAspect(
                 new Prs3d_LineAspect(Quantity_Color(0.22, 0.24, 0.27, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 1.2));
         }
@@ -581,7 +689,8 @@ constexpr int kClickSlop = 5; // px of movement before a press becomes a drag
 // Passes buttons to the OCCT controller. While sketching, left belongs to the sketch
 // editor. Right goes through only once it has become an orbit drag.
 Qt::MouseButtons OcctViewport::navigationButtons(Qt::MouseButtons buttons) const {
-    if (m_plane) {
+    const bool leftNavigates = m_navMode == NavMode::Orbit || m_navMode == NavMode::Pan || m_navMode == NavMode::Zoom;
+    if (m_plane && !leftNavigates) {
         buttons &= ~Qt::LeftButton;
     }
     if (!m_rightDragging) {
@@ -600,6 +709,11 @@ void OcctViewport::forwardButtons(QMouseEvent* event) {
 void OcctViewport::mousePressEvent(QMouseEvent* event) {
     if (m_view.IsNull()) {
         return;
+    }
+    if (m_navMode != NavMode::None && event->button() == Qt::LeftButton) {
+        m_pressPos = event->pos();
+        forwardButtons(event);
+        return; // the navigation tool has the left button
     }
     if (m_plane && event->button() == Qt::LeftButton) {
         if (const auto uv = toPlane(event->pos())) {
@@ -620,6 +734,15 @@ void OcctViewport::mousePressEvent(QMouseEvent* event) {
 
 void OcctViewport::mouseReleaseEvent(QMouseEvent* event) {
     if (m_view.IsNull()) {
+        return;
+    }
+    if (m_navMode != NavMode::None && event->button() == Qt::LeftButton) {
+        forwardButtons(event);
+        if (m_navMode == NavMode::LookAt && (event->pos() - m_pressPos).manhattanLength() < kClickSlop &&
+            lookAtFaceAt(event->pos())) {
+            setNavMode(NavMode::None);
+            emit navModeChanged(NavMode::None);
+        }
         return;
     }
     if (m_plane && event->button() == Qt::LeftButton) {
@@ -664,7 +787,8 @@ void OcctViewport::mouseMoveEvent(QMouseEvent* event) {
     }
     if (m_plane) {
         if (const auto uv = toPlane(event->pos())) {
-            emit planeMoved(*uv, event->buttons() & ~Qt::RightButton, event->modifiers());
+            const Qt::MouseButtons held = m_navMode != NavMode::None ? Qt::NoButton : event->buttons() & ~Qt::RightButton;
+            emit planeMoved(*uv, held, event->modifiers());
         }
     }
     if (UpdateMousePosition(toPixels(event->position()), toOcctButtons(navigationButtons(event->buttons())),
