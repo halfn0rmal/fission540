@@ -77,7 +77,7 @@ private:
     void importFile();
     void createSketch(const kernel::Plane& plane, const std::string& planeName, const std::string& planeFeatureId = {});
     // Origin planes to click, and the model's faces pickable (sketch placement, Offset Plane).
-    void showPlaneChoices();
+    void showPlaneChoices(bool pickable = true);
     // Create Sketch without a plane: the user clicks an origin plane or a flat face.
     void pickSketchPlane();
     void endPlanePick();
@@ -110,6 +110,11 @@ private:
     void startMirror(const std::string& editFeatureId = {});
     void startPressPull(const std::string& editFeatureId = {});
     void startLoft(const std::string& editFeatureId = {});
+    void startCombine(const std::string& editFeatureId = {});
+    void startSplit(const std::string& editFeatureId = {});
+    void startScale(const std::string& editFeatureId = {});
+    // The bodies the running body command has picked (Move, Mirror, Split, Scale).
+    std::vector<kernel::Point3>* pickedBodies();
     void startSweep(const std::string& editFeatureId = {});
     // Whether the running command picks bodies, edges or faces of the body (not profiles).
     [[nodiscard]] bool pickingBody() const;
@@ -199,6 +204,9 @@ private:
         PressPull,
         Loft,
         Sweep,
+        Combine,
+        Split,
+        Scale,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -217,6 +225,11 @@ private:
     features::MirrorFeature::Params m_mirrorParams;
     features::PressPullFeature::Params m_pressParams;
     features::LoftFeature::Params m_loftParams;
+    features::CombineFeature::Params m_combineParams;
+    bool m_combineHasTarget = false;
+    bool m_planesPickable = false; // the origin planes shown can be clicked
+    features::SplitBodyFeature::Params m_splitParams;
+    features::ScaleFeature::Params m_scaleParams;
     features::SweepFeature::Params m_sweepParams;
     // Sweep: pickable sketch curves shown, indexed by display tag.
     struct CurveEntry {

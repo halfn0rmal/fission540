@@ -1,6 +1,8 @@
 #include "fission/features/BodyFeatures.h"
 
+#include "fission/kernel/Booleans.h"
 #include "fission/kernel/Compound.h"
+#include "fission/kernel/Planar.h"
 #include "fission/kernel/Error.h"
 #include "fission/kernel/Modify.h"
 #include "fission/kernel/Properties.h"
@@ -154,6 +156,114 @@ kernel::Shape PressPullFeature::apply(const kernel::Shape& body, const Params& p
 }
 
 kernel::Shape PressPullFeature::execute(const kernel::Shape& input, const core::ComputeContext& /*context*/) {
+    return apply(input, m_params);
+}
+
+// --- Combine --------------------------------------------------------------------------
+
+CombineFeature::CombineFeature(std::string id, std::string name, Params params)
+    : core::Feature(std::move(id), std::move(name)), m_params(std::move(params)) {}
+
+kernel::Shape CombineFeature::apply(const kernel::Shape& body, const Params& p) {
+    const auto targetIndex = resolveBodies(body, {p.target}).front();
+    const auto toolIndices = resolveBodies(body, p.tools);
+    const auto solids = kernel::solidsOf(body);
+    std::vector<kernel::Shape> tools;
+    std::vector<kernel::Shape> out;
+    for (std::size_t i = 0; i < solids.size(); ++i) {
+        const int index = static_cast<int>(i);
+        const bool isTool = std::find(toolIndices.begin(), toolIndices.end(), index) != toolIndices.end();
+        if (index == targetIndex) {
+            continue;
+        }
+        if (isTool) {
+            tools.push_back(solids[i]);
+            if (p.keepTools) {
+                out.push_back(solids[i]);
+            }
+        } else {
+            out.push_back(solids[i]);
+        }
+    }
+    if (tools.empty()) {
+        throw kernel::KernelError("Pick tool bodies other than the target");
+    }
+    kernel::Shape result = solids[static_cast<std::size_t>(targetIndex)];
+    for (const kernel::Shape& t : tools) {
+        switch (p.operation) {
+        case Operation::Join:
+            result = kernel::fuse(result, t);
+            break;
+        case Operation::Cut:
+            result = kernel::cut(result, t);
+            break;
+        case Operation::Intersect:
+            result = kernel::common(result, t);
+            break;
+        }
+    }
+    result = kernel::unifyFaces(result);
+    for (const kernel::Shape& piece : kernel::solidsOf(result)) {
+        out.push_back(piece);
+    }
+    if (out.empty()) {
+        throw kernel::KernelError("Nothing is left");
+    }
+    return combine(out);
+}
+
+kernel::Shape CombineFeature::execute(const kernel::Shape& input, const core::ComputeContext& /*context*/) {
+    return apply(input, m_params);
+}
+
+// --- Split Body -----------------------------------------------------------------------
+
+SplitBodyFeature::SplitBodyFeature(std::string id, std::string name, Params params)
+    : core::Feature(std::move(id), std::move(name)), m_params(std::move(params)) {}
+
+kernel::Shape SplitBodyFeature::apply(const kernel::Shape& body, const Params& p) {
+    std::vector<kernel::Shape> chosen;
+    std::vector<kernel::Shape> rest;
+    split(body, p.bodies, chosen, rest);
+    std::vector<kernel::Shape> out = rest;
+    bool cut = false;
+    for (const kernel::Shape& s : chosen) {
+        const auto pieces = kernel::splitByPlane(s, p.plane.origin, p.plane.normal);
+        cut = cut || pieces.size() > 1;
+        out.insert(out.end(), pieces.begin(), pieces.end());
+    }
+    if (!cut) {
+        throw kernel::KernelError("The plane does not pass through the body");
+    }
+    return combine(out);
+}
+
+kernel::Shape SplitBodyFeature::execute(const kernel::Shape& input, const core::ComputeContext& /*context*/) {
+    return apply(input, m_params);
+}
+
+// --- Scale ----------------------------------------------------------------------------
+
+ScaleFeature::ScaleFeature(std::string id, std::string name, Params params)
+    : core::Feature(std::move(id), std::move(name)), m_params(std::move(params)) {}
+
+kernel::Shape ScaleFeature::apply(const kernel::Shape& body, const Params& p) {
+    if (!(p.factor > 0.0)) {
+        throw kernel::KernelError("The scale must be more than zero");
+    }
+    std::vector<kernel::Shape> chosen;
+    std::vector<kernel::Shape> rest;
+    split(body, p.bodies, chosen, rest);
+    const kernel::Shape group = combine(chosen);
+    const kernel::Point3 centre = p.aboutOrigin ? kernel::Point3{} : kernel::boxCentre(group);
+    std::vector<kernel::Shape> out = rest;
+    for (const kernel::Shape& s : kernel::solidsOf(kernel::scaled(group, centre, p.factor))) {
+        out.push_back(s);
+    }
+    return combine(out);
+}
+
+kernel::Shape ScaleFeature::execute(const kernel::Shape& input, const core::ComputeContext& /*context*/) {
     return apply(input, m_params);
 }
 

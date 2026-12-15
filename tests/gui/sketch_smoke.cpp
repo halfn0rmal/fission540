@@ -690,6 +690,41 @@ int main(int argc, char* argv[]) {
              after - before < 6200.0;
     }
 
+    // Split the thin cup (centred on y = 0) along the XZ plane, then join the halves back
+    // with Combine.
+    {
+        trigger("Home");
+        QTest::qWait(300);
+        const double before = kernel::volume(w.document().body());
+        const int bodiesBefore = kernel::solidCount(w.document().body());
+        trigger("Split &Body");
+        QTest::qWait(300);
+        QDialog* splitPanel = panelTitled("Split Body");
+        splitPanel->findChildren<QComboBox*>().at(0)->setCurrentIndex(0); // clicks pick bodies
+        click(at(-113.3, -6.75, 5));                                      // the cup's outer wall
+        QTest::qWait(200);
+        click(at(30, 0, 90)); // the XZ origin plane, where nothing is in front of it
+        QTest::qWait(400);
+        screenshot("9j-split");
+        accept(splitPanel);
+        const int bodiesSplit = kernel::solidCount(w.document().body());
+        const double volumeSplit = kernel::volume(w.document().body());
+
+        trigger("C&ombine");
+        QTest::qWait(300);
+        QDialog* combinePanel = panelTitled("Combine");
+        click(at(-113.3, -6.75, 5)); // target: the -y half
+        QTest::qWait(200);
+        click(at(-120, 8.1, 10)); // tool: the +y half's rim
+        QTest::qWait(400);
+        accept(combinePanel);
+        const int bodiesJoined = kernel::solidCount(w.document().body());
+        std::printf("split: %d -> %d bodies; combine: %d bodies; volume %.3f, %.3f, %.3f\n", bodiesBefore, bodiesSplit,
+                    bodiesJoined, before, volumeSplit, kernel::volume(w.document().body()));
+        ok = ok && bodiesSplit == bodiesBefore + 1 && bodiesJoined == bodiesBefore && near(volumeSplit, before, 1e-6) &&
+             near(kernel::volume(w.document().body()), before, 1e-6);
+    }
+
     // Navigation bar: Look At a face, then the visual styles.
     {
         trigger("Home");
@@ -718,7 +753,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 18;
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 20;
     screenshot("8-reopened");
     QFile::remove(file);
 

@@ -54,6 +54,9 @@ using features::MirrorFeature;
 using features::MoveFeature;
 using features::PressPullFeature;
 using features::LoftFeature;
+using features::CombineFeature;
+using features::SplitBodyFeature;
+using features::ScaleFeature;
 using features::SweepFeature;
 using features::DressUpFeature;
 using features::HoleFeature;
@@ -459,6 +462,19 @@ void MainWindow::createActions() {
     move->setShortcut(QKeySequence(Qt::Key_M));
     move->setToolTip(tr("Move, turn or copy bodies (M)"));
     connect(move, &QAction::triggered, this, [this] { startMove(); });
+    QAction* combine = modifyMenu->addAction(icon("combine"), tr("C&ombine"));
+    combine->setToolTip(tr("Join, cut or intersect bodies"));
+    connect(combine, &QAction::triggered, this, [this] { startCombine(); });
+    QAction* splitBody = modifyMenu->addAction(icon("splitBody"), tr("Split &Body"));
+    splitBody->setToolTip(tr("Cut bodies in two along a plane"));
+    connect(splitBody, &QAction::triggered, this, [this] { startSplit(); });
+    QAction* scale = modifyMenu->addAction(icon("scale"), tr("Sc&ale"));
+    scale->setToolTip(tr("Scale bodies"));
+    connect(scale, &QAction::triggered, this, [this] { startScale(); });
+    for (QAction* a : {combine, splitBody, scale}) {
+        m_modelActions.push_back(a);
+        connect(a, &QAction::triggered, this, [this, a] { m_lastModelCommand = a; });
+    }
     QAction* mirror = createMenu->addAction(icon("mirrorBody"), tr("M&irror"));
     mirror->setToolTip(tr("Mirror bodies across a plane"));
     connect(mirror, &QAction::triggered, this, [this] { startMirror(); });
@@ -504,8 +520,9 @@ void MainWindow::createActions() {
     ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, sweep, loft, hole, rectPattern, mirror},
                  {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, nullptr, hole, nullptr, rectPattern,
                   circPattern, mirror, nullptr, box});
-    ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, move, parameters},
-                 {pressPull, fillet, chamfer, nullptr, shell, nullptr, move, nullptr, parameters});
+    ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, combine, move, parameters},
+                 {pressPull, fillet, chamfer, nullptr, shell, nullptr, combine, splitBody, scale, move, nullptr,
+                  parameters});
     ribbon.group(tr("CONSTRUCT"), {offsetPlane}, {offsetPlane});
     ribbon.group(tr("INSERT"), {importAction}, {importAction});
     ribbon.group(tr("INSPECT"), {fit, home}, {fit, home});
@@ -951,7 +968,7 @@ void MainWindow::pickSketchPlane() {
     statusBar()->showMessage(tr("Create Sketch: click an origin plane, a construction plane or a flat face (Esc to cancel)"));
 }
 
-void MainWindow::showPlaneChoices() {
+void MainWindow::showPlaneChoices(bool pickable) {
     const double size = std::max(30.0, kernel::boundingSize(m_document.body()) * 0.6);
     std::vector<viewer::DisplayItem> planes;
     const kernel::Plane origin[] = {kernel::Plane::xy(), kernel::Plane::xz(), kernel::Plane::yz()};
@@ -962,11 +979,12 @@ void MainWindow::showPlaneChoices() {
         item.style.transparency = 0.6;
         item.style.color = QColor(245, 170, 50); // Fusion's translucent orange
         item.style.onTop = false;
-        item.style.pickable = true;
+        item.style.pickable = pickable;
         item.style.tag = i;
         planes.push_back(item);
     }
     m_viewport->setLayer("planes", planes);
+    m_planesPickable = pickable;
     m_viewport->setBody(m_document.body(), true);
 }
 
@@ -1571,6 +1589,19 @@ void MainWindow::readCommandPanel() {
         m_pressParams.distance = m_panelSize->value();
         return;
     }
+    if (m_command == Command::Combine) {
+        m_combineParams.operation = static_cast<CombineFeature::Operation>(m_panelChoices[1]->currentIndex());
+        m_combineParams.keepTools = m_panelChoices[2]->currentIndex() == 1;
+        return;
+    }
+    if (m_command == Command::Scale) {
+        m_scaleParams.factor = m_panelSize->value();
+        m_scaleParams.aboutOrigin = m_panelChoices[0]->currentIndex() == 1;
+        return;
+    }
+    if (m_command == Command::Split) {
+        return;
+    }
     if (m_command == Command::Loft) {
         m_loftParams.ruled = m_panelChoices[0]->currentIndex() == 1;
         m_loftParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
@@ -1723,7 +1754,16 @@ void MainWindow::updateCommandPreview() {
         }
         return;
     }
-    if (m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull) {
+    if (m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull ||
+        m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale) {
+        if (m_command == Command::Mirror || m_command == Command::Split) {
+            // Planes can be clicked only while the panel picks the plane; else bodies win.
+            const bool planeMode = m_panelChoices[0]->currentIndex() == 1;
+            if (planeMode != m_planesPickable) {
+                showPlaneChoices(planeMode);
+                refreshSketchDisplay();
+            }
+        }
         showBodySelection();
         try {
             kernel::Shape result;
@@ -1731,6 +1771,12 @@ void MainWindow::updateCommandPreview() {
                 result = MoveFeature::apply(m_commandInput, m_moveParams);
             } else if (m_command == Command::Mirror) {
                 result = MirrorFeature::apply(m_commandInput, m_mirrorParams);
+            } else if (m_command == Command::Combine) {
+                result = CombineFeature::apply(m_commandInput, m_combineParams);
+            } else if (m_command == Command::Split) {
+                result = SplitBodyFeature::apply(m_commandInput, m_splitParams);
+            } else if (m_command == Command::Scale) {
+                result = ScaleFeature::apply(m_commandInput, m_scaleParams);
             } else {
                 result = PressPullFeature::apply(m_commandInput, m_pressParams);
             }
@@ -1739,8 +1785,8 @@ void MainWindow::updateCommandPreview() {
         } catch (const std::exception& e) {
             m_viewport->setBody(m_commandInput, true);
             const bool nothing = m_command == Command::PressPull ? m_pressParams.faces.empty()
-                                 : m_command == Command::Move    ? m_moveParams.bodies.empty()
-                                                                 : m_mirrorParams.bodies.empty();
+                                 : m_command == Command::Combine ? !m_combineHasTarget || m_combineParams.tools.empty()
+                                                                 : pickedBodies()->empty();
             m_panel->setMessage(nothing ? QString() : QString::fromUtf8(e.what()));
         }
         return;
@@ -1911,6 +1957,17 @@ void MainWindow::finishCommand(bool accepted) {
     case Command::PressPull:
         problem = m_pressParams.faces.empty() ? tr("Press Pull cancelled: no faces were selected") : QString();
         break;
+    case Command::Combine:
+        problem = !m_combineHasTarget || m_combineParams.tools.empty()
+                      ? tr("Combine cancelled: pick a target body and tool bodies")
+                      : QString();
+        break;
+    case Command::Split:
+        problem = m_splitParams.bodies.empty() ? tr("Split Body cancelled: no bodies were selected") : QString();
+        break;
+    case Command::Scale:
+        problem = m_scaleParams.bodies.empty() ? tr("Scale cancelled: no bodies were selected") : QString();
+        break;
     case Command::Loft:
         problem = m_loftParams.sections.size() < 2 ? tr("Loft cancelled: it needs two or more profiles") : QString();
         break;
@@ -1962,6 +2019,15 @@ void MainWindow::finishCommand(bool accepted) {
         case Command::PressPull:
             timeline.insert(std::make_unique<PressPullFeature>(id, uniqueName("PressPull"), m_pressParams));
             break;
+        case Command::Combine:
+            timeline.insert(std::make_unique<CombineFeature>(id, uniqueName("Combine"), m_combineParams));
+            break;
+        case Command::Split:
+            timeline.insert(std::make_unique<SplitBodyFeature>(id, uniqueName("SplitBody"), m_splitParams));
+            break;
+        case Command::Scale:
+            timeline.insert(std::make_unique<ScaleFeature>(id, uniqueName("Scale"), m_scaleParams));
+            break;
         case Command::Loft:
             timeline.insert(std::make_unique<LoftFeature>(id, uniqueName("Loft"), m_loftParams));
             for (const auto& section : m_loftParams.sections) {
@@ -2002,6 +2068,12 @@ void MainWindow::finishCommand(bool accepted) {
                 pp->setParams(m_pressParams);
             } else if (auto* lo = dynamic_cast<LoftFeature*>(f)) {
                 lo->setParams(m_loftParams);
+            } else if (auto* cb = dynamic_cast<CombineFeature*>(f)) {
+                cb->setParams(m_combineParams);
+            } else if (auto* spf = dynamic_cast<SplitBodyFeature*>(f)) {
+                spf->setParams(m_splitParams);
+            } else if (auto* scf = dynamic_cast<ScaleFeature*>(f)) {
+                scf->setParams(m_scaleParams);
             } else if (auto* sw = dynamic_cast<SweepFeature*>(f)) {
                 sw->setParams(m_sweepParams);
             }
@@ -2177,7 +2249,25 @@ void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& edit
 
 bool MainWindow::pickingBody() const {
     return m_command == Command::DressUp || m_command == Command::Move || m_command == Command::Mirror ||
-           m_command == Command::PressPull;
+           m_command == Command::PressPull || m_command == Command::Combine || m_command == Command::Split ||
+           m_command == Command::Scale;
+}
+
+std::vector<kernel::Point3>* MainWindow::pickedBodies() {
+    switch (m_command) {
+    case Command::Move:
+        return &m_moveParams.bodies;
+    case Command::Mirror:
+        return &m_mirrorParams.bodies;
+    case Command::Split:
+        return &m_splitParams.bodies;
+    case Command::Scale:
+        return &m_scaleParams.bodies;
+    case Command::Combine:
+        return &m_combineParams.tools;
+    default:
+        return &m_moveParams.bodies;
+    }
 }
 
 namespace {
@@ -2277,7 +2367,7 @@ void MainWindow::startMirror(const std::string& editFeatureId) {
                            m_mirrorParams.bodies.empty() ? 0 : 1),
         m_panel->addChoice(tr("Operation"), {tr("Join"), tr("New body")}, m_mirrorParams.join ? 0 : 1),
     };
-    showPlaneChoices();
+    showPlaneChoices(!m_mirrorParams.bodies.empty());
     openCommandPanel();
     statusBar()->showMessage(tr("Mirror: click bodies, then an origin plane, construction plane or flat face"));
 }
@@ -2313,6 +2403,121 @@ void MainWindow::startPressPull(const std::string& editFeatureId) {
     m_panelSize->setSingleStep(0.5);
     openCommandPanel();
     statusBar()->showMessage(tr("Press Pull: click faces, then type how far to move them (negative pushes in)"));
+}
+
+void MainWindow::startCombine(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<CombineFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_combineParams = f->params();
+        m_combineHasTarget = true;
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_combineParams = {};
+        m_combineHasTarget = false;
+    }
+    if (kernel::solidCount(m_document.body()) < 2 && m_commandFeatureId.empty()) {
+        statusBar()->showMessage(tr("Combine needs two or more bodies"), 6000);
+        return;
+    }
+    m_commandInput = m_document.body();
+    m_command = Command::Combine;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Combine"));
+    m_panelLabels = {m_panel->addSelection(tr("Target body"))};
+    m_panelSelection = m_panel->addSelection(tr("Tool bodies"));
+    m_panelChoices = {
+        m_panel->addChoice(tr("Clicking picks"), {tr("Target"), tr("Tools")}, m_combineHasTarget ? 1 : 0),
+        m_panel->addChoice(tr("Operation"), {tr("Join"), tr("Cut"), tr("Intersect")},
+                           static_cast<int>(m_combineParams.operation)),
+        m_panel->addChoice(tr("Keep tools"), {tr("No"), tr("Yes")}, m_combineParams.keepTools ? 1 : 0),
+    };
+    openCommandPanel();
+    statusBar()->showMessage(tr("Combine: click the target body, then the tool bodies"));
+}
+
+void MainWindow::startSplit(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<SplitBodyFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_splitParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_splitParams = {};
+    }
+    if (noBody(m_document.body())) {
+        if (!m_commandFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(tr("There is no body to split yet"), 6000);
+        return;
+    }
+    m_commandInput = m_document.body();
+    const auto solids = kernel::solidsOf(m_commandInput);
+    if (m_splitParams.bodies.empty() && solids.size() == 1) {
+        m_splitParams.bodies = {bodyRef(solids.front())};
+    }
+    m_command = Command::Split;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Split Body"));
+    m_panelSelection = m_panel->addSelection(tr("Bodies"));
+    m_panelLabels = {m_panel->addSelection(tr("Splitting plane"))};
+    m_panelLabels[0]->setText(QString::fromStdString(m_splitParams.planeName));
+    m_panelChoices = {m_panel->addChoice(tr("Clicking a face picks"), {tr("Bodies"), tr("Splitting plane")},
+                                         m_splitParams.bodies.empty() ? 0 : 1)};
+    showPlaneChoices(!m_splitParams.bodies.empty());
+    openCommandPanel();
+    statusBar()->showMessage(tr("Split Body: click bodies, then an origin plane, construction plane or flat face"));
+}
+
+void MainWindow::startScale(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<ScaleFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_scaleParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_scaleParams = {};
+    }
+    if (noBody(m_document.body())) {
+        if (!m_commandFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(tr("There is no body to scale yet"), 6000);
+        return;
+    }
+    m_commandInput = m_document.body();
+    const auto solids = kernel::solidsOf(m_commandInput);
+    if (m_scaleParams.bodies.empty() && solids.size() == 1) {
+        m_scaleParams.bodies = {bodyRef(solids.front())};
+    }
+    m_command = Command::Scale;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Scale"));
+    m_panelSelection = m_panel->addSelection(tr("Bodies"));
+    m_panelSize = m_panel->addLength(tr("Scale factor"), m_scaleParams.factor, 0.001);
+    m_panelSize->setSuffix(QString());
+    m_panelSize->setSingleStep(0.1);
+    m_panelChoices = {m_panel->addChoice(tr("About"), {tr("The bodies' middle"), tr("The origin")},
+                                         m_scaleParams.aboutOrigin ? 1 : 0)};
+    openCommandPanel();
+    statusBar()->showMessage(tr("Scale: click bodies and set the factor"));
 }
 
 void MainWindow::startLoft(const std::string& editFeatureId) {
@@ -2382,11 +2587,26 @@ void MainWindow::bodyCommandClick(const kernel::Point3& at) {
         updateCommandPreview();
         return;
     }
-    auto& refs = m_command == Command::Move ? m_moveParams.bodies : m_mirrorParams.bodies;
     const auto index = kernel::solidAt(m_commandInput, at, reach);
     if (!index) {
         return;
     }
+    if (m_command == Command::Combine && m_panelChoices[0]->currentIndex() == 0) {
+        // The target: one body; then clicks pick tools.
+        m_combineParams.target = bodyRef(kernel::solidsOf(m_commandInput)[static_cast<std::size_t>(*index)]);
+        m_combineHasTarget = true;
+        std::erase_if(m_combineParams.tools,
+                      [&](const kernel::Point3& r) { return kernel::solidAt(m_commandInput, r, 1e-4) == index; });
+        m_panelChoices[0]->setCurrentIndex(1);
+        updateCommandPreview();
+        return;
+    }
+    if ((m_command == Command::Mirror || m_command == Command::Split) && m_panelChoices[0]->currentIndex() == 0) {
+        // As Fusion moves on to the next input: the plane comes next.
+        const QSignalBlocker block(m_panelChoices[0]);
+        m_panelChoices[0]->setCurrentIndex(1);
+    }
+    auto& refs = *pickedBodies();
     const auto before = refs.size();
     std::erase_if(refs, [&](const kernel::Point3& r) { return kernel::solidAt(m_commandInput, r, 1e-4) == index; });
     if (refs.size() == before) {
@@ -2414,8 +2634,21 @@ void MainWindow::showBodySelection() {
         }
         m_panelSelection->setText(count == 0 ? tr("Click faces in the view") : tr("%n selected", nullptr, count));
     } else {
-        const auto& refs = m_command == Command::Move ? m_moveParams.bodies : m_mirrorParams.bodies;
+        const auto& refs = *pickedBodies();
         const auto solids = kernel::solidsOf(m_commandInput);
+        if (m_command == Command::Combine && m_combineHasTarget) {
+            if (const auto t = kernel::solidAt(m_commandInput, m_combineParams.target, 1e-4)) {
+                viewer::DisplayItem item;
+                item.shape = solids[static_cast<std::size_t>(*t)];
+                item.style.color = QColor(6, 150, 215);
+                item.style.lineWidth = 2.5;
+                item.style.onTop = false;
+                picked.push_back(item);
+            }
+            m_panelLabels[0]->setText(tr("1 selected"));
+        } else if (m_command == Command::Combine) {
+            m_panelLabels[0]->setText(tr("Click the body to keep"));
+        }
         try {
             for (int i : features::resolveBodies(m_commandInput, refs)) {
                 viewer::DisplayItem item;
@@ -2460,6 +2693,12 @@ void MainWindow::editFeature(std::size_t index) {
         startPressPull(feature.id());
     } else if (dynamic_cast<const LoftFeature*>(&feature) != nullptr) {
         startLoft(feature.id());
+    } else if (dynamic_cast<const CombineFeature*>(&feature) != nullptr) {
+        startCombine(feature.id());
+    } else if (dynamic_cast<const SplitBodyFeature*>(&feature) != nullptr) {
+        startSplit(feature.id());
+    } else if (dynamic_cast<const ScaleFeature*>(&feature) != nullptr) {
+        startScale(feature.id());
     } else if (dynamic_cast<const SweepFeature*>(&feature) != nullptr) {
         startSweep(feature.id());
     } else {
@@ -2586,7 +2825,7 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
         }
         return;
     }
-    if (m_command == Command::Mirror && pick) {
+    if ((m_command == Command::Mirror || m_command == Command::Split) && pick) {
         // An origin or construction plane sets the mirror plane; so does a flat face while
         // the panel is set to pick the plane.
         const bool pickingPlane = m_panelChoices[0]->currentIndex() == 1;
@@ -2612,6 +2851,13 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
                 return;
             }
         }
+        if (plane && m_command == Command::Split) {
+            m_splitParams.plane = *plane;
+            m_splitParams.planeName = name;
+            m_panelLabels[0]->setText(QString::fromStdString(name));
+            updateCommandPreview();
+            return;
+        }
         if (plane) {
             m_mirrorParams.plane = *plane;
             m_mirrorParams.planeName = name;
@@ -2620,8 +2866,9 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
             return;
         }
     }
-    if ((m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull) && pick &&
-        pick->layer == "body" && pick->point) {
+    if ((m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull ||
+         m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale) &&
+        pick && pick->layer == "body" && pick->point) {
         bodyCommandClick(*pick->point);
         return;
     }
@@ -2989,7 +3236,8 @@ void MainWindow::refreshSketchDisplay() {
     // Construction planes: translucent orange, like Fusion's; clickable while choosing a plane.
     std::vector<viewer::DisplayItem> planes;
     m_constructionIds.clear();
-    const bool choosing = m_pickingPlane || m_command == Command::Plane || m_command == Command::Mirror ||
+    const bool choosing = m_pickingPlane || m_command == Command::Plane ||
+                          ((m_command == Command::Mirror || m_command == Command::Split) && m_planesPickable) ||
                           (m_extrudePanel != nullptr && m_extrudePicksTarget);
     const double size = std::max(20.0, kernel::boundingSize(m_document.body()) * 0.45);
     for (std::size_t i = 0; i < timeline.marker() && i < timeline.size(); ++i) {
@@ -3057,6 +3305,15 @@ void MainWindow::refreshPanels() {
         }
         if (type == "Loft") {
             return icon("loft");
+        }
+        if (type == "Combine") {
+            return icon("combine");
+        }
+        if (type == "Split Body") {
+            return icon("splitBody");
+        }
+        if (type == "Scale") {
+            return icon("scale");
         }
         if (type == "Sweep") {
             return icon("sweep");

@@ -477,6 +477,31 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["combine"] = [](QPainter& p) {
+            // Two overlapping blocks merging.
+            block(p, {12, 29}, 14, 10, kFace);
+            block(p, {20, 25}, 14, 10, kLightBlue);
+        };
+        d["splitBody"] = [](QPainter& p) {
+            // A block with a cutting plane through it.
+            block(p, {16, 29}, 22, 12, kFace);
+            p.setPen(pen(kOrange, 1.6));
+            p.setBrush(QColor(245, 170, 50, 110));
+            p.drawPolygon(QPolygonF{{9, 4}, {9, 22}, {23, 30}, {23, 12}});
+            p.setBrush(Qt::NoBrush);
+        };
+        d["scale"] = [](QPainter& p) {
+            // A small block and a bigger outline, with a diagonal arrow.
+            p.setPen(pen(kInk, 1.4, Qt::DashLine));
+            p.drawRect(QRectF(4, 4, 24, 24));
+            p.setPen(pen(kInk, 1.4));
+            p.setBrush(kFace);
+            p.drawRect(QRectF(4, 16, 12, 12));
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.8));
+            p.drawLine(QPointF(14, 18), QPointF(25, 7));
+            arrowHead(p, {27, 5}, {22, 10}, 4.5, kBlue);
+        };
         d["sweep"] = [](QPainter& p) {
             // A tube following a curved path from a profile circle.
             QPainterPath path;

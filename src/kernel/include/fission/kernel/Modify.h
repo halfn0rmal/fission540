@@ -66,6 +66,11 @@ Shape loft(const std::vector<Shape>& faces, bool ruled);
 // carried along the path as it turns.
 Shape sweep(const Shape& profile, const std::vector<Shape>& pathEdges);
 
+// A copy scaled by `factor` about `centre`.
+Shape scaled(const Shape& shape, Point3 centre, double factor);
+// The pieces of a solid on either side of a plane (one piece if the plane misses it).
+std::vector<Shape> splitByPlane(const Shape& solid, Point3 origin, Vec3 normal);
+
 // Fuses solids into one shape (a compound of the pieces if they do not touch).
 Shape fuseAll(const std::vector<Shape>& shapes);
 

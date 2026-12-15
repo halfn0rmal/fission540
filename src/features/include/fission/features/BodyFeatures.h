@@ -97,4 +97,83 @@ private:
     Params m_params;
 };
 
+// Fusion's Combine: a target body joined with, cut by, or intersected with tool bodies.
+class CombineFeature : public core::Feature {
+public:
+    enum class Operation {
+        Join,
+        Cut,
+        Intersect,
+    };
+    struct Params {
+        kernel::Point3 target;
+        std::vector<kernel::Point3> tools;
+        Operation operation = Operation::Join;
+        bool keepTools = false;
+    };
+
+    CombineFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return "Combine"; }
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    static kernel::Shape apply(const kernel::Shape& body, const Params& params);
+
+protected:
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+
+private:
+    Params m_params;
+};
+
+// Fusion's Split Body: bodies cut in two by a plane (an origin or construction plane, or a
+// flat face's plane), each piece becoming a body.
+class SplitBodyFeature : public core::Feature {
+public:
+    struct Params {
+        std::vector<kernel::Point3> bodies;
+        std::string planeName = "XY";
+        kernel::Plane plane = kernel::Plane::xy();
+    };
+
+    SplitBodyFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return "Split Body"; }
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    static kernel::Shape apply(const kernel::Shape& body, const Params& params);
+
+protected:
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+
+private:
+    Params m_params;
+};
+
+// Fusion's Scale: bodies scaled uniformly about the origin or their own middle.
+class ScaleFeature : public core::Feature {
+public:
+    struct Params {
+        std::vector<kernel::Point3> bodies;
+        double factor = 2.0;
+        bool aboutOrigin = false; // else about the middle of the bodies' bounding box
+    };
+
+    ScaleFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return "Scale"; }
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    static kernel::Shape apply(const kernel::Shape& body, const Params& params);
+
+protected:
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+
+private:
+    Params m_params;
+};
+
 } // namespace fission::features

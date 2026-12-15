@@ -5,6 +5,8 @@
 #include "fission/kernel/occt/Native.h"
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
@@ -624,6 +626,51 @@ Shape sweep(const Shape& profile, const std::vector<Shape>& pathEdges) {
         return occt::wrap(out);
     } catch (const Standard_Failure& e) {
         throw KernelError(std::string("The sweep could not be made: ") + e.GetMessageString());
+    }
+}
+
+Shape scaled(const Shape& shape, Point3 centre, double factor) {
+    if (!(std::abs(factor) > 1e-9)) {
+        throw KernelError("The scale must not be zero");
+    }
+    gp_Trsf t;
+    t.SetScale(toPnt(centre), factor);
+    return occt::wrap(BRepBuilderAPI_Transform(occt::native(shape), t, true).Shape());
+}
+
+std::vector<Shape> splitByPlane(const Shape& solid, Point3 origin, Vec3 normal) {
+    try {
+        Bnd_Box box;
+        BRepBndLib::Add(occt::native(solid), box);
+        double x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        const double reach = 2.0 * gp_Pnt(x0, y0, z0).Distance(gp_Pnt(x1, y1, z1)) + 10.0;
+        // A square of the plane big enough to cover the solid, centred on the solid's middle
+        // (projected onto the plane), wherever the plane's own origin is.
+        const gp_Dir n(normal.x, normal.y, normal.z);
+        const gp_Pnt middle((x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0);
+        const gp_Pnt o = toPnt(origin);
+        const gp_Pnt centre = middle.Translated(-gp_Vec(n) * gp_Vec(o, middle).Dot(gp_Vec(n)));
+        const gp_Pln plane(centre, n);
+        const TopoDS_Face cutter = BRepBuilderAPI_MakeFace(plane, -reach, reach, -reach, reach).Face();
+        BRepAlgoAPI_Splitter splitter;
+        TopTools_ListOfShape args;
+        args.Append(occt::native(solid));
+        TopTools_ListOfShape tools;
+        tools.Append(cutter);
+        splitter.SetArguments(args);
+        splitter.SetTools(tools);
+        splitter.Build();
+        if (!splitter.IsDone() || splitter.HasErrors()) {
+            throw KernelError("The body could not be split");
+        }
+        std::vector<Shape> pieces;
+        for (TopExp_Explorer ex(splitter.Shape(), TopAbs_SOLID); ex.More(); ex.Next()) {
+            pieces.push_back(occt::wrap(ex.Current()));
+        }
+        return pieces;
+    } catch (const Standard_Failure& e) {
+        throw KernelError(std::string("The body could not be split: ") + e.GetMessageString());
     }
 }
 

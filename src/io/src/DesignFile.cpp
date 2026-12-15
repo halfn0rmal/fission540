@@ -655,6 +655,12 @@ std::unique_ptr<core::Feature> readSweep(const std::string& id, const std::strin
     return std::make_unique<features::SweepFeature>(id, name, p);
 }
 
+constexpr Names<features::CombineFeature::Operation, 3> kCombineOps{{{
+    {features::CombineFeature::Operation::Join, "join"},
+    {features::CombineFeature::Operation::Cut, "cut"},
+    {features::CombineFeature::Operation::Intersect, "intersect"},
+}}};
+
 constexpr Names<features::MoveFeature::Axis, 3> kMoveAxes{{{
     {features::MoveFeature::Axis::X, "x"},
     {features::MoveFeature::Axis::Y, "y"},
@@ -716,6 +722,60 @@ std::unique_ptr<core::Feature> readPressPull(const std::string& id, const std::s
     p.faces = readPoints(j.at("faces"));
     p.distance = j.at("distance").number();
     return std::make_unique<features::PressPullFeature>(id, name, p);
+}
+
+Json writeCombine(const features::CombineFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["target"] = vec3(p.target.x, p.target.y, p.target.z);
+    j["tools"] = pointsJson(p.tools);
+    j["operation"] = kCombineOps.name(p.operation);
+    j["keepTools"] = p.keepTools;
+    return j;
+}
+
+std::unique_ptr<core::Feature> readCombine(const std::string& id, const std::string& name, const Json& j) {
+    features::CombineFeature::Params p;
+    const auto t = readVec3(j.at("target"));
+    p.target = {t[0], t[1], t[2]};
+    p.tools = readPoints(j.at("tools"));
+    p.operation = kCombineOps.value(j.at("operation").string());
+    p.keepTools = j.boolean("keepTools", false);
+    return std::make_unique<features::CombineFeature>(id, name, p);
+}
+
+Json writeSplit(const features::SplitBodyFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["bodies"] = pointsJson(p.bodies);
+    j["planeName"] = p.planeName;
+    j["plane"] = planeJson(p.plane);
+    return j;
+}
+
+std::unique_ptr<core::Feature> readSplit(const std::string& id, const std::string& name, const Json& j) {
+    features::SplitBodyFeature::Params p;
+    p.bodies = readPoints(j.at("bodies"));
+    p.planeName = j.string("planeName", "Plane");
+    p.plane = readPlane(j.at("plane"));
+    return std::make_unique<features::SplitBodyFeature>(id, name, p);
+}
+
+Json writeScale(const features::ScaleFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["bodies"] = pointsJson(p.bodies);
+    j["factor"] = p.factor;
+    j["aboutOrigin"] = p.aboutOrigin;
+    return j;
+}
+
+std::unique_ptr<core::Feature> readScale(const std::string& id, const std::string& name, const Json& j) {
+    features::ScaleFeature::Params p;
+    p.bodies = readPoints(j.at("bodies"));
+    p.factor = j.at("factor").number();
+    p.aboutOrigin = j.boolean("aboutOrigin", false);
+    return std::make_unique<features::ScaleFeature>(id, name, p);
 }
 
 Json writeBox(const features::BoxFeature& f) {
@@ -785,6 +845,15 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* sw = dynamic_cast<const features::SweepFeature*>(&f)) {
             fj["type"] = "sweep";
             fj["sweep"] = writeSweep(*sw);
+        } else if (const auto* cb = dynamic_cast<const features::CombineFeature*>(&f)) {
+            fj["type"] = "combine";
+            fj["combine"] = writeCombine(*cb);
+        } else if (const auto* spf = dynamic_cast<const features::SplitBodyFeature*>(&f)) {
+            fj["type"] = "splitBody";
+            fj["splitBody"] = writeSplit(*spf);
+        } else if (const auto* scf = dynamic_cast<const features::ScaleFeature*>(&f)) {
+            fj["type"] = "scale";
+            fj["scale"] = writeScale(*scf);
         } else if (const auto* mv = dynamic_cast<const features::MoveFeature*>(&f)) {
             fj["type"] = "move";
             fj["move"] = writeMove(*mv);
@@ -874,6 +943,12 @@ void designFromJson(const std::string& text, core::Document& document) {
                 f = readLoft(id, name, fj.at("loft"));
             } else if (type == "sweep") {
                 f = readSweep(id, name, fj.at("sweep"));
+            } else if (type == "combine") {
+                f = readCombine(id, name, fj.at("combine"));
+            } else if (type == "splitBody") {
+                f = readSplit(id, name, fj.at("splitBody"));
+            } else if (type == "scale") {
+                f = readScale(id, name, fj.at("scale"));
             } else if (type == "move") {
                 f = readMove(id, name, fj.at("move"));
             } else if (type == "mirror") {

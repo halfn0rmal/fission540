@@ -170,3 +170,87 @@ TEST_CASE("Press Pull keeps the rounds along a pulled face", "[body]") {
     CHECK_THAT(kernel::volume(down), WithinRel(20.0 * 10.0 * 3.0 - roundLoss, 1e-6));
     CHECK(kernel::isValid(down));
 }
+
+TEST_CASE("Combine joins, cuts and intersects bodies", "[body][combine]") {
+    // Two 20 x 10 x 5 boxes overlapping by half their length.
+    const kernel::Shape two = kernel::makeCompound({box(), kernel::translated(box(), {10.0, 0.0, 0.0})});
+    features::CombineFeature::Params p;
+    p.target = {0.0, 5.0, 2.5};
+    p.tools = {{30.0, 5.0, 2.5}};
+    CHECK_THAT(kernel::volume(features::CombineFeature::apply(two, p)), WithinRel(1500.0, 1e-9));
+    CHECK(kernel::solidCount(features::CombineFeature::apply(two, p)) == 1);
+    p.operation = features::CombineFeature::Operation::Cut;
+    CHECK_THAT(kernel::volume(features::CombineFeature::apply(two, p)), WithinRel(500.0, 1e-9));
+    p.keepTools = true;
+    CHECK_THAT(kernel::volume(features::CombineFeature::apply(two, p)), WithinRel(1500.0, 1e-9));
+    p.keepTools = false;
+    p.operation = features::CombineFeature::Operation::Intersect;
+    CHECK_THAT(kernel::volume(features::CombineFeature::apply(two, p)), WithinRel(500.0, 1e-9));
+    p.tools = {p.target};
+    CHECK_THROWS(features::CombineFeature::apply(two, p));
+}
+
+TEST_CASE("Split Body cuts a body in two along a plane", "[body][split]") {
+    features::SplitBodyFeature::Params p;
+    p.bodies = {{10.0, 5.0, 5.0}};
+    p.plane = kernel::Plane::yz();
+    p.plane.origin = {5.0, 0.0, 0.0};
+    const kernel::Shape out = features::SplitBodyFeature::apply(box(), p);
+    CHECK(kernel::solidCount(out) == 2);
+    CHECK_THAT(kernel::volume(out), WithinRel(1000.0, 1e-9));
+    CHECK(kernel::solidAt(out, {2.0, 5.0, 2.5}, 1e-6) != kernel::solidAt(out, {8.0, 5.0, 2.5}, 1e-6));
+    p.plane.origin = {50.0, 0.0, 0.0};
+    CHECK_THROWS(features::SplitBodyFeature::apply(box(), p));
+    // Far from the plane's own origin.
+    const kernel::Shape far = kernel::translated(box(), {0.0, 500.0, 0.0});
+    p.bodies = {{10.0, 505.0, 5.0}};
+    p.plane.origin = {5.0, 0.0, 0.0};
+    CHECK(kernel::solidCount(features::SplitBodyFeature::apply(far, p)) == 2);
+}
+
+TEST_CASE("Scale about the middle or the origin", "[body][scale]") {
+    features::ScaleFeature::Params p;
+    p.bodies = {{10.0, 5.0, 5.0}};
+    p.factor = 2.0;
+    const kernel::Shape mid = features::ScaleFeature::apply(box(), p);
+    CHECK_THAT(kernel::volume(mid), WithinRel(8000.0, 1e-9));
+    CHECK_THAT(kernel::boxCentre(mid).x, WithinAbs(10.0, 1e-9));
+    p.aboutOrigin = true;
+    CHECK_THAT(kernel::boxCentre(features::ScaleFeature::apply(box(), p)).x, WithinAbs(20.0, 1e-9));
+}
+
+TEST_CASE("Combine, Split and Scale survive a save/load round trip", "[body][io]") {
+    core::Document doc;
+    features::BoxFeature::Params b;
+    b.dx = 20;
+    b.dy = 10;
+    b.dz = 5;
+    doc.timeline().insert(std::make_unique<features::BoxFeature>(doc.nextFeatureId(), "Box1", b));
+    features::SplitBodyFeature::Params sp;
+    sp.bodies = {{10.0, 5.0, 5.0}};
+    sp.planeName = "YZ";
+    sp.plane = kernel::Plane::yz();
+    sp.plane.origin = {5.0, 0.0, 0.0};
+    doc.timeline().insert(std::make_unique<features::SplitBodyFeature>(doc.nextFeatureId(), "Split1", sp));
+    features::ScaleFeature::Params sc;
+    sc.bodies = {{2.0, 5.0, 5.0}};
+    sc.factor = 0.5;
+    doc.timeline().insert(std::make_unique<features::ScaleFeature>(doc.nextFeatureId(), "Scale1", sc));
+    features::CombineFeature::Params co;
+    co.target = {15.0, 5.0, 5.0};
+    co.tools = {{2.5, 5.0, 3.75}};
+    co.operation = features::CombineFeature::Operation::Join;
+    co.keepTools = true;
+    doc.timeline().insert(std::make_unique<features::CombineFeature>(doc.nextFeatureId(), "Combine1", co));
+    doc.recompute();
+    for (std::size_t i = 0; i < doc.timeline().size(); ++i) {
+        INFO(doc.timeline().at(i).name() << ": " << doc.timeline().at(i).errorMessage());
+        REQUIRE(doc.timeline().at(i).state() == core::FeatureState::Ok);
+    }
+    const std::string text = io::designToJson(doc);
+    core::Document loaded;
+    io::designFromJson(text, loaded);
+    loaded.recompute();
+    CHECK(io::designToJson(loaded) == text);
+    CHECK_THAT(kernel::volume(loaded.body()), WithinRel(kernel::volume(doc.body()), 1e-12));
+}
