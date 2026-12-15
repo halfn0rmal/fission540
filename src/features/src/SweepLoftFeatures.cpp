@@ -72,4 +72,47 @@ kernel::Shape SweepFeature::tool(const core::ComputeContext& context, const kern
     return buildTool(m_params, finderFor(context));
 }
 
+PipeFeature::PipeFeature(std::string id, std::string name, Params params)
+    : ToolFeature(std::move(id), std::move(name)), m_params(std::move(params)) {}
+
+kernel::Shape PipeFeature::buildTool(const Params& params, const Finder& find) {
+    const SketchFeature* sketch = find(params.pathSketchId);
+    if (sketch == nullptr) {
+        throw kernel::KernelError("Pick a path");
+    }
+    return kernel::pipe(SweepFeature::pathEdges(*sketch, params.pathCurve), params.diameter, params.wall);
+}
+
+kernel::Shape PipeFeature::tool(const core::ComputeContext& context, const kernel::Shape& /*body*/) const {
+    return buildTool(m_params, finderFor(context));
+}
+
+CoilFeature::CoilFeature(std::string id, std::string name, Params params)
+    : ToolFeature(std::move(id), std::move(name)), m_params(std::move(params)) {}
+
+kernel::Shape CoilFeature::buildTool(const Params& params, const Finder& find) {
+    const SketchFeature* sketch = find(params.sketchId);
+    if (sketch == nullptr) {
+        throw kernel::KernelError("Pick a circle of a sketch");
+    }
+    const auto& s = sketch->sketch();
+    if (params.circle < 0 || params.circle >= s.geometryCount() ||
+        (s.geometry(params.circle).type != sketch::GeomType::Circle &&
+         s.geometry(params.circle).type != sketch::GeomType::Arc)) {
+        throw kernel::KernelError("Pick a circle of a sketch");
+    }
+    const sketch::Geometry& g = s.geometry(params.circle);
+    kernel::Vec3 axis = sketch->plane().normal;
+    double height = params.height;
+    if (height < 0.0) {
+        axis = {-axis.x, -axis.y, -axis.z};
+        height = -height;
+    }
+    return kernel::coil(sketch->plane().toWorld(g.c.x, g.c.y), axis, g.radius(), height, params.turns, params.section);
+}
+
+kernel::Shape CoilFeature::tool(const core::ComputeContext& context, const kernel::Shape& /*body*/) const {
+    return buildTool(m_params, finderFor(context));
+}
+
 } // namespace fission::features

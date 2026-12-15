@@ -122,6 +122,8 @@ private:
     // The bodies the running body command has picked (Move, Mirror, Split, Scale).
     std::vector<kernel::Point3>* pickedBodies();
     void startSweep(const std::string& editFeatureId = {});
+    void startPipe(const std::string& editFeatureId = {});
+    void startCoil(const std::string& editFeatureId = {});
     // Whether the running command picks bodies, edges or faces of the body (not profiles).
     [[nodiscard]] bool pickingBody() const;
     // Body commands: toggles the solid (or face, for Press Pull) under a click.
@@ -217,6 +219,8 @@ private:
         Draft,
         Section,
         Appearance,
+        Pipe,
+        Coil,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -247,6 +251,8 @@ private:
     features::ScaleFeature::Params m_scaleParams;
     features::DraftFeature::Params m_draftParams;
     features::SweepFeature::Params m_sweepParams;
+    features::PipeFeature::Params m_pipeParams;
+    features::CoilFeature::Params m_coilParams;
     // Sweep: pickable sketch curves shown, indexed by display tag.
     struct CurveEntry {
         std::string sketchId;

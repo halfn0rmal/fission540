@@ -822,6 +822,37 @@ int main(int argc, char* argv[]) {
         std::printf("section: %s, then %s\n", on ? "on" : "NOT ON", window->viewport()->hasSection() ? "STILL ON" : "off");
         ok = ok && on && !window->viewport()->hasSection();
     }
+    // Coil: a spring round a new 20 mm circle on XY.
+    {
+        trigger("Home");
+        trigger("XY plane (top)");
+        QTest::qWait(300);
+        trigger("Circle");
+        click(at(100, 60));
+        hover(window->viewport(), at(106, 60));
+        typeValues({"20"});
+        clickFinish();
+        QTest::qWait(300);
+        trigger("Home");
+        QTest::qWait(300);
+        const int bodies = kernel::solidCount(w.document().body());
+        trigger("C&oil");
+        QTest::qWait(300);
+        QDialog* coilPanel = panelTitled("Coil");
+        click(at(110, 60, 0)); // on the circle
+        QTest::qWait(400);
+        window->viewport()->fitAll();
+        screenshot("9o-coil");
+        accept(coilPanel);
+        const auto& tl5 = w.document().timeline();
+        const auto& last = tl5.at(tl5.size() - 1);
+        std::printf("coil: %s %s, %d -> %d bodies\n", last.typeName().c_str(),
+                    last.state() == core::FeatureState::Ok ? "ok" : last.errorMessage().c_str(), bodies,
+                    kernel::solidCount(w.document().body()));
+        ok = ok && last.typeName() == "Coil" && last.state() == core::FeatureState::Ok &&
+             kernel::solidCount(w.document().body()) == bodies + 1;
+    }
+
     // Appearance: the raised copy of the plate in polished brass.
     {
         trigger("Home");
@@ -849,7 +880,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 21 &&
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 23 &&
          w.document().appearances().size() == 1;
     screenshot("8-reopened");
     QFile::remove(file);

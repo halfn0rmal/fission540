@@ -478,6 +478,32 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["pipe"] = [](QPainter& p) {
+            // A bent tube with its round open end.
+            QPainterPath path;
+            path.moveTo(6, 27);
+            path.lineTo(6, 16);
+            path.quadTo(6, 7, 15, 7);
+            path.lineTo(27, 7);
+            p.setPen(pen(kFaceDark, 8.0));
+            p.drawPath(path);
+            p.setPen(pen(kFace, 5.5));
+            p.drawPath(path);
+            p.setPen(pen(kBlue, 1.5));
+            p.setBrush(kLightBlue);
+            p.drawEllipse(QPointF(6, 27), 4.2, 1.8);
+            p.setBrush(Qt::NoBrush);
+        };
+        d["coil"] = [](QPainter& p) {
+            // A spring: slanted loops.
+            p.setPen(pen(kInk, 1.8));
+            for (int i = 0; i < 4; ++i) {
+                const double y = 6 + i * 6.0;
+                p.drawEllipse(QRectF(7, y, 18, 6));
+            }
+            p.setPen(pen(kBlue, 1.8));
+            p.drawLine(QPointF(16, 2), QPointF(16, 30));
+        };
         d["appearance"] = [](QPainter& p) {
             // A shaded sphere over a paint swatch.
             QRadialGradient g(QPointF(13, 11), 12);

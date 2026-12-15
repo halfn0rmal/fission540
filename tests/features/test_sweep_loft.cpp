@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <cmath>
 #include <memory>
 #include <numbers>
 
@@ -87,4 +88,49 @@ TEST_CASE("Sweep a circle up a line and round a bend", "[sweep]") {
     core::Document loaded;
     io::designFromJson(text, loaded);
     CHECK(io::designToJson(loaded) == text);
+}
+
+TEST_CASE("Pipe along a line and a bend, solid and hollow", "[pipe]") {
+    core::Document doc;
+    sketch::Sketch path;
+    const int line = path.addLine({0, 0}, {0, 20});
+    path.addArc({10, 20}, {10, 30}, {0, 20});
+    addSketch(doc, "path", kernel::Plane::xz(), path);
+    features::PipeFeature::Params p;
+    p.pathSketchId = "path";
+    p.pathCurve = line;
+    p.diameter = 4.0;
+    doc.timeline().insert(std::make_unique<features::PipeFeature>("pp", "Pipe1", p));
+    const double length = 20.0 + std::numbers::pi * 5.0;
+    CHECK_THAT(bodyVolume(doc), WithinRel(std::numbers::pi * 4.0 * length, 1e-4));
+    p.wall = 0.5;
+    static_cast<features::PipeFeature&>(doc.timeline().at(1)).setParams(p);
+    CHECK_THAT(bodyVolume(doc), WithinRel(std::numbers::pi * (4.0 - 2.25) * length, 1e-4));
+
+    const std::string text = io::designToJson(doc);
+    core::Document loaded;
+    io::designFromJson(text, loaded);
+    CHECK(io::designToJson(loaded) == text);
+}
+
+TEST_CASE("Coil around a sketch circle", "[coil]") {
+    core::Document doc;
+    sketch::Sketch s;
+    const int circle = s.addCircle({0, 0}, 10.0);
+    addSketch(doc, "s", kernel::Plane::xy(), s);
+    features::CoilFeature::Params p;
+    p.sketchId = "s";
+    p.circle = circle;
+    p.turns = 4.0;
+    p.height = 20.0;
+    p.section = 2.0;
+    doc.timeline().insert(std::make_unique<features::CoilFeature>("c", "Coil1", p));
+    // Pappus again: the wire's area times the helix length.
+    const double helix = 4.0 * std::hypot(2.0 * std::numbers::pi * 10.0, 5.0);
+    CHECK_THAT(bodyVolume(doc), WithinRel(std::numbers::pi * helix, 1e-3));
+    CHECK(kernel::isValid(doc.body()));
+    p.section = 6.0; // the turns would run into each other
+    static_cast<features::CoilFeature&>(doc.timeline().at(1)).setParams(p);
+    doc.recompute();
+    CHECK(doc.timeline().at(1).state() == core::FeatureState::Error);
 }

@@ -59,6 +59,8 @@ using features::SplitBodyFeature;
 using features::ScaleFeature;
 using features::DraftFeature;
 using features::SweepFeature;
+using features::PipeFeature;
+using features::CoilFeature;
 using features::DressUpFeature;
 using features::HoleFeature;
 using features::PatternFeature;
@@ -414,8 +416,15 @@ void MainWindow::createActions() {
     QAction* loft = createMenu->addAction(icon("loft"), tr("&Loft"));
     loft->setToolTip(tr("A solid through two or more profiles"));
     connect(loft, &QAction::triggered, this, [this] { startLoft(); });
-    m_modelActions.push_back(sweep);
-    m_modelActions.push_back(loft);
+    QAction* pipeAction = createMenu->addAction(icon("pipe"), tr("&Pipe"));
+    pipeAction->setToolTip(tr("A round (or hollow) tube along sketch curves"));
+    connect(pipeAction, &QAction::triggered, this, [this] { startPipe(); });
+    QAction* coilAction = createMenu->addAction(icon("coil"), tr("C&oil"));
+    coilAction->setToolTip(tr("A spring around a sketch circle"));
+    connect(coilAction, &QAction::triggered, this, [this] { startCoil(); });
+    for (QAction* a : {sweep, loft, pipeAction, coilAction}) {
+        m_modelActions.push_back(a);
+    }
 
     QAction* hole = createMenu->addAction(icon("hole"), tr("&Hole"));
     hole->setShortcut(QKeySequence(Qt::Key_H));
@@ -529,8 +538,8 @@ void MainWindow::createActions() {
     // The SOLID ribbon.
     Ribbon ribbon(toolbar, {tr("SOLID")}, 0);
     ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, sweep, loft, hole, rectPattern, mirror},
-                 {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, nullptr, hole, nullptr, rectPattern,
-                  circPattern, mirror, nullptr, box});
+                 {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, nullptr, pipeAction, coilAction, hole,
+                  nullptr, rectPattern, circPattern, mirror, nullptr, box});
     ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, combine, move, appearance, parameters},
                  {pressPull, fillet, chamfer, nullptr, shell, draftAction, nullptr, combine, splitBody, scale, move,
                   nullptr, appearance, parameters});
@@ -1685,6 +1694,19 @@ void MainWindow::readCommandPanel() {
         m_loftParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
         return;
     }
+    if (m_command == Command::Pipe) {
+        m_pipeParams.diameter = m_panelLengths[0]->value();
+        m_pipeParams.wall = m_panelChoices[0]->currentIndex() == 1 ? m_panelLengths[1]->value() : 0.0;
+        m_pipeParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
+        return;
+    }
+    if (m_command == Command::Coil) {
+        m_coilParams.turns = m_panelLengths[0]->value();
+        m_coilParams.height = m_panelLengths[1]->value();
+        m_coilParams.section = m_panelLengths[2]->value();
+        m_coilParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
+        return;
+    }
     if (m_command == Command::Sweep) {
         m_sweepParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
         return;
@@ -1853,6 +1875,35 @@ void MainWindow::updateCommandPreview() {
         m_panelLabels[3]->setText(distance.isEmpty() ? QString::fromUtf8("\u2014") : distance);
         m_panelLabels[4]->setText(angle.isEmpty() ? QString::fromUtf8("\u2014") : angle);
         m_viewport->setLayer("preview", lines, labels);
+        return;
+    }
+    if (m_command == Command::Pipe || m_command == Command::Coil) {
+        const auto find = [this](const std::string& id) {
+            const TimelineContext context(m_document.timeline());
+            return dynamic_cast<const SketchFeature*>(context.earlier(id));
+        };
+        const bool pipe = m_command == Command::Pipe;
+        const std::string& sid = pipe ? m_pipeParams.pathSketchId : m_coilParams.sketchId;
+        m_panelSelection->setText(sid.empty() ? (pipe ? tr("Click a sketch curve") : tr("Click a sketch circle"))
+                                              : tr("Selected"));
+        if (pipe) {
+            m_panel->setRowVisible(m_panelLengths[1], m_panelChoices[0]->currentIndex() == 1);
+        }
+        refreshSketchDisplay();
+        try {
+            viewer::DisplayItem item;
+            item.shape = pipe ? PipeFeature::buildTool(m_pipeParams, find) : CoilFeature::buildTool(m_coilParams, find);
+            item.style.shaded = true;
+            item.style.transparency = 0.45;
+            item.style.onTop = false;
+            const auto op = pipe ? m_pipeParams.operation : m_coilParams.operation;
+            item.style.color = op == features::BodyOperation::Cut ? QColor(220, 60, 60) : QColor(60, 140, 230);
+            m_viewport->setLayer("preview", {item});
+            m_panel->setMessage({});
+        } catch (const std::exception& e) {
+            m_viewport->clearLayer("preview");
+            m_panel->setMessage(sid.empty() ? QString() : QString::fromUtf8(e.what()));
+        }
         return;
     }
     if (m_command == Command::Loft || m_command == Command::Sweep) {
@@ -2148,6 +2199,12 @@ void MainWindow::finishCommand(bool accepted) {
     case Command::Loft:
         problem = m_loftParams.sections.size() < 2 ? tr("Loft cancelled: it needs two or more profiles") : QString();
         break;
+    case Command::Pipe:
+        problem = m_pipeParams.pathSketchId.empty() ? tr("Pipe cancelled: no path was picked") : QString();
+        break;
+    case Command::Coil:
+        problem = m_coilParams.sketchId.empty() ? tr("Coil cancelled: no circle was picked") : QString();
+        break;
     case Command::Sweep:
         problem = m_sweepParams.profile.sketchId.empty() || m_sweepParams.pathSketchId.empty()
                       ? tr("Sweep cancelled: it needs a profile and a path")
@@ -2221,6 +2278,18 @@ void MainWindow::finishCommand(bool accepted) {
                 }
             }
             break;
+        case Command::Pipe:
+            timeline.insert(std::make_unique<PipeFeature>(id, uniqueName("Pipe"), m_pipeParams));
+            if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(m_pipeParams.pathSketchId))) {
+                sketch->setVisible(false);
+            }
+            break;
+        case Command::Coil:
+            timeline.insert(std::make_unique<CoilFeature>(id, uniqueName("Coil"), m_coilParams));
+            if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(m_coilParams.sketchId))) {
+                sketch->setVisible(false);
+            }
+            break;
         case Command::Sweep:
             timeline.insert(std::make_unique<SweepFeature>(id, uniqueName("Sweep"), m_sweepParams));
             for (const std::string& sid : {m_sweepParams.profile.sketchId, m_sweepParams.pathSketchId}) {
@@ -2263,6 +2332,10 @@ void MainWindow::finishCommand(bool accepted) {
                 scf->setParams(m_scaleParams);
             } else if (auto* sw = dynamic_cast<SweepFeature*>(f)) {
                 sw->setParams(m_sweepParams);
+            } else if (auto* pi = dynamic_cast<PipeFeature*>(f)) {
+                pi->setParams(m_pipeParams);
+            } else if (auto* co = dynamic_cast<CoilFeature*>(f)) {
+                co->setParams(m_coilParams);
             }
         }
         timeline.setMarker(m_markerBeforeEdit);
@@ -2791,6 +2864,62 @@ void MainWindow::startScale(const std::string& editFeatureId) {
     statusBar()->showMessage(tr("Scale: click bodies and set the factor"));
 }
 
+void MainWindow::startPipe(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<PipeFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_pipeParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_pipeParams = {};
+    }
+    m_command = Command::Pipe;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Pipe"));
+    m_panelSelection = m_panel->addSelection(tr("Path"));
+    m_panelLengths = {m_panel->addLength(tr("Section size"), m_pipeParams.diameter, 0.01)};
+    m_panelChoices = {m_panel->addChoice(tr("Hollow"), {tr("No"), tr("Yes")}, m_pipeParams.wall > 0.0 ? 1 : 0)};
+    m_panelLengths.push_back(
+        m_panel->addLength(tr("Section thickness"), m_pipeParams.wall > 0.0 ? m_pipeParams.wall : 0.5, 0.01));
+    m_panelOperation = m_panel->addChoice(tr("Operation"), {tr("Join"), tr("Cut"), tr("Intersect"), tr("New body")},
+                                          static_cast<int>(m_pipeParams.operation));
+    openCommandPanel();
+    statusBar()->showMessage(tr("Pipe: click a curve of the path (its connected chain is used)"));
+}
+
+void MainWindow::startCoil(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<CoilFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_coilParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_coilParams = {};
+    }
+    m_command = Command::Coil;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Coil"));
+    m_panelSelection = m_panel->addSelection(tr("Circle"));
+    m_panelLengths = {
+        m_panel->addLength(tr("Revolutions"), m_coilParams.turns, 0.1),
+        m_panel->addLength(tr("Height"), m_coilParams.height),
+        m_panel->addLength(tr("Section size"), m_coilParams.section, 0.01),
+    };
+    m_panelLengths[0]->setSuffix(QString());
+    m_panelOperation = m_panel->addChoice(tr("Operation"), {tr("Join"), tr("Cut"), tr("Intersect"), tr("New body")},
+                                          static_cast<int>(m_coilParams.operation));
+    openCommandPanel();
+    statusBar()->showMessage(tr("Coil: click a sketch circle to wind around"));
+}
+
 void MainWindow::startLoft(const std::string& editFeatureId) {
     if (busy()) {
         return;
@@ -2978,6 +3107,10 @@ void MainWindow::editFeature(std::size_t index) {
         startScale(feature.id());
     } else if (dynamic_cast<const SweepFeature*>(&feature) != nullptr) {
         startSweep(feature.id());
+    } else if (dynamic_cast<const PipeFeature*>(&feature) != nullptr) {
+        startPipe(feature.id());
+    } else if (dynamic_cast<const CoilFeature*>(&feature) != nullptr) {
+        startCoil(feature.id());
     } else {
         statusBar()->showMessage(tr("%1 features cannot be edited yet").arg(QString::fromStdString(feature.typeName())),
                                  4000);
@@ -3290,6 +3423,22 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
             return;
         }
     }
+    if ((m_command == Command::Pipe || m_command == Command::Coil) && pick && pick->layer == "sketches" &&
+        pick->tag >= 0 && pick->tag < static_cast<int>(m_curveTable.size())) {
+        const CurveEntry& c = m_curveTable[static_cast<std::size_t>(pick->tag)];
+        if (m_command == Command::Pipe) {
+            m_pipeParams.pathSketchId = c.sketchId;
+            m_pipeParams.pathCurve = c.geometry;
+        } else {
+            m_coilParams.sketchId = c.sketchId;
+            m_coilParams.circle = c.geometry;
+        }
+        updateCommandPreview();
+        return;
+    }
+    if (m_command == Command::Pipe || m_command == Command::Coil) {
+        return;
+    }
     if ((m_command == Command::Loft || m_command == Command::Sweep) && pick) {
         if (pick->layer == "profiles" && pick->tag >= 0 && pick->tag < static_cast<int>(m_profileTable.size())) {
             const ProfileEntry& e = m_profileTable[static_cast<std::size_t>(pick->tag)];
@@ -3584,8 +3733,10 @@ void MainWindow::refreshSketchDisplay() {
                 item.style.pickable = true;
                 item.style.tag = static_cast<int>(gi);
             }
-            if (m_command == Command::Sweep) {
-                // Any curve can be (part of) the path.
+            const bool coilCircle = m_command == Command::Coil &&
+                                    (g.type == sketch::GeomType::Circle || g.type == sketch::GeomType::Arc);
+            if (m_command == Command::Sweep || m_command == Command::Pipe || coilCircle) {
+                // Any curve can be (part of) the path; a coil winds round a circle.
                 item.style.pickable = true;
                 item.style.tag = static_cast<int>(m_curveTable.size());
                 m_curveTable.push_back({sketch->id(), static_cast<int>(gi)});
@@ -3594,6 +3745,15 @@ void MainWindow::refreshSketchDisplay() {
             item.style.color = g.construction ? kConstructionCurve : g.external ? QColor(150, 60, 150) : kSketchCurve;
             item.style.dashed = g.construction;
             item.style.lineWidth = 1.5;
+            const bool pickedCurve =
+                (m_command == Command::Pipe && sketch->id() == m_pipeParams.pathSketchId &&
+                 static_cast<int>(gi) == m_pipeParams.pathCurve) ||
+                (m_command == Command::Coil && sketch->id() == m_coilParams.sketchId &&
+                 static_cast<int>(gi) == m_coilParams.circle);
+            if (pickedCurve) {
+                item.style.color = QColor(255, 115, 0);
+                item.style.lineWidth = 3.0;
+            }
             if (axisSource && m_revolveParams.axis == RevolveFeature::Axis::SketchLine &&
                 m_revolveParams.axisLine == static_cast<int>(gi)) {
                 item.style.color = QColor(255, 115, 0);
@@ -3627,7 +3787,8 @@ void MainWindow::refreshSketchDisplay() {
             item.style.transparency = selected ? 0.3 : 0.65;
             item.style.color = selected ? kProfileSelected : kProfileIdle;
             // Not while choosing a plane: profiles are drawn on top and would win the pick.
-            item.style.pickable = !m_pickingPlane && m_command != Command::Plane && m_command != Command::Section;
+            item.style.pickable = !m_pickingPlane && m_command != Command::Plane && m_command != Command::Section &&
+                                  m_command != Command::Pipe && m_command != Command::Coil;
             item.style.tag = static_cast<int>(m_profileTable.size());
             profiles.push_back(item);
             m_profileTable.push_back({sketch->id(), p.u, p.v});
@@ -3724,6 +3885,12 @@ void MainWindow::refreshPanels() {
         }
         if (type == "Sweep") {
             return icon("sweep");
+        }
+        if (type == "Pipe") {
+            return icon("pipe");
+        }
+        if (type == "Coil") {
+            return icon("coil");
         }
         return icon("import");
     };

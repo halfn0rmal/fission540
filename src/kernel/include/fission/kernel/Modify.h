@@ -75,6 +75,13 @@ std::vector<Shape> splitByPlane(const Shape& solid, Point3 origin, Vec3 normal);
 // (through `origin`, pull direction `normal`), as Fusion's Draft does for moulded parts.
 Shape draft(const Shape& body, const std::vector<Shape>& faces, Point3 origin, Vec3 normal, double angle);
 
+// Fusion's Pipe: a round section of `diameter` swept along connected edges; a positive
+// `wall` makes it hollow with that thickness.
+Shape pipe(const std::vector<Shape>& pathEdges, double diameter, double wall);
+// Fusion's Coil: a round section of `section` diameter wound `turns` times around an axis
+// (through `centre` along `axis`) at `radius`, rising `height` in all.
+Shape coil(Point3 centre, Vec3 axis, double radius, double height, double turns, double section);
+
 // Fuses solids into one shape (a compound of the pieces if they do not touch).
 Shape fuseAll(const std::vector<Shape>& shapes);
 

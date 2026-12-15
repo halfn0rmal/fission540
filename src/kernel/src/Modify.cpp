@@ -5,6 +5,16 @@
 #include "fission/kernel/occt/Native.h"
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepLib.hxx>
+#include <BRepOffsetAPI_MakePipeShell.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <GCE2d_MakeSegment.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Lin2d.hxx>
 #include <BRepOffsetAPI_DraftAngle.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -701,6 +711,108 @@ Shape draft(const Shape& body, const std::vector<Shape>& faces, Point3 origin, V
         });
     } catch (const Standard_Failure& e) {
         throw KernelError(std::string("The draft could not be made: ") + e.GetMessageString());
+    }
+}
+
+namespace {
+
+TopoDS_Wire wireOf(const std::vector<Shape>& edges) {
+    BRepBuilderAPI_MakeWire wire;
+    for (const Shape& e : edges) {
+        wire.Add(TopoDS::Edge(occt::native(e)));
+        if (!wire.IsDone()) {
+            throw KernelError("The path's curves do not join up end to end");
+        }
+    }
+    return wire.Wire();
+}
+
+// A flat ring (or disc, inner 0) of circles around `centre` facing `normal`.
+TopoDS_Face roundSection(const gp_Pnt& centre, const gp_Dir& normal, double outer, double inner) {
+    const gp_Ax2 ax(centre, normal);
+    BRepBuilderAPI_MakeFace face(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(gp_Circ(ax, outer))).Wire());
+    if (inner > 0.0) {
+        TopoDS_Wire hole = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(gp_Circ(ax, inner))).Wire();
+        hole.Reverse();
+        face.Add(hole);
+    }
+    return face.Face();
+}
+
+} // namespace
+
+Shape pipe(const std::vector<Shape>& pathEdges, double diameter, double wall) {
+    if (pathEdges.empty()) {
+        throw KernelError("Pick a path");
+    }
+    if (!(diameter > 0.0)) {
+        throw KernelError("The diameter must be more than zero");
+    }
+    if (wall > 0.0 && wall * 2.0 >= diameter) {
+        throw KernelError("The wall is too thick for the diameter");
+    }
+    try {
+        const TopoDS_Wire spine = wireOf(pathEdges);
+        // The section sits at the start of the path, square to it.
+        BRepTools_WireExplorer first(spine);
+        BRepAdaptor_Curve c(first.Current());
+        const bool reversed = first.Current().Orientation() == TopAbs_REVERSED;
+        gp_Pnt p;
+        gp_Vec t;
+        c.D1(reversed ? c.LastParameter() : c.FirstParameter(), p, t);
+        if (reversed) {
+            t.Reverse();
+        }
+        const double r = diameter / 2.0;
+        const TopoDS_Face section = roundSection(p, gp_Dir(t), r, wall > 0.0 ? r - wall : 0.0);
+        BRepOffsetAPI_MakePipe make(spine, section, GeomFill_IsCorrectedFrenet);
+        make.Build();
+        if (!make.IsDone()) {
+            throw KernelError("The pipe could not be made");
+        }
+        return occt::wrap(make.Shape());
+    } catch (const Standard_Failure& e) {
+        throw KernelError(std::string("The pipe could not be made: ") + e.GetMessageString());
+    }
+}
+
+Shape coil(Point3 centre, Vec3 axis, double radius, double height, double turns, double section) {
+    if (!(radius > 0.0) || !(turns > 0.0) || !(section > 0.0)) {
+        throw KernelError("The coil needs a diameter, revolutions and a section size");
+    }
+    if (section / 2.0 >= radius) {
+        throw KernelError("The section is too big for the coil's diameter");
+    }
+    const double pitch = height / turns;
+    if (std::abs(pitch) < section * 1.0001) {
+        throw KernelError("The turns would overlap: make it taller or the section smaller");
+    }
+    try {
+        const gp_Ax3 frame(toPnt(centre), gp_Dir(axis.x, axis.y, axis.z));
+        // The helix: a straight line on the unrolled cylinder.
+        Handle(Geom_CylindricalSurface) cylinder = new Geom_CylindricalSurface(frame, radius);
+        const double turn = 2.0 * std::numbers::pi;
+        const gp_Lin2d line(gp_Pnt2d(0.0, 0.0), gp_Dir2d(turn, pitch));
+        const double length = turns * std::hypot(turn, pitch);
+        Handle(Geom2d_TrimmedCurve) segment = GCE2d_MakeSegment(line, 0.0, length).Value();
+        TopoDS_Edge helix = BRepBuilderAPI_MakeEdge(segment, cylinder).Edge();
+        BRepLib::BuildCurves3d(helix);
+        const TopoDS_Wire spine = BRepBuilderAPI_MakeWire(helix).Wire();
+        // The section: a circle across the helix at its start, in the plane of the axis.
+        const gp_Pnt start = frame.Location().Translated(gp_Vec(frame.XDirection()) * radius);
+        const gp_Dir across = frame.YDirection(); // the helix starts heading round the axis
+        gp_Vec tangent = gp_Vec(across) * (turn * radius) + gp_Vec(frame.Direction()) * pitch;
+        const TopoDS_Face circle = roundSection(start, gp_Dir(tangent), section / 2.0, 0.0);
+        BRepOffsetAPI_MakePipeShell make(spine);
+        make.SetMode(frame.Direction()); // keep the section upright: no twist
+        make.Add(BRepBuilderAPI_MakeWire(BRepTools::OuterWire(circle)).Wire());
+        make.Build();
+        if (!make.IsDone() || !make.MakeSolid()) {
+            throw KernelError("The coil could not be made");
+        }
+        return occt::wrap(make.Shape());
+    } catch (const Standard_Failure& e) {
+        throw KernelError(std::string("The coil could not be made: ") + e.GetMessageString());
     }
 }
 

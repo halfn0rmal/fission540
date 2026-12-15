@@ -72,4 +72,59 @@ private:
     Params m_params;
 };
 
+// Fusion's Pipe: a round (optionally hollow) section swept along sketch curves.
+class PipeFeature : public ToolFeature {
+public:
+    struct Params {
+        std::string pathSketchId;
+        int pathCurve = -1;
+        double diameter = 5.0;
+        double wall = 0.0; // > 0: hollow, with this thickness
+        BodyOperation operation = BodyOperation::Join;
+    };
+
+    PipeFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return "Pipe"; }
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    [[nodiscard]] kernel::Shape tool(const core::ComputeContext& context, const kernel::Shape& body) const override;
+    [[nodiscard]] BodyOperation operation() const override { return m_params.operation; }
+
+    static kernel::Shape buildTool(const Params& params,
+                                   const std::function<const SketchFeature*(const std::string&)>& find);
+
+private:
+    Params m_params;
+};
+
+// Fusion's Coil: a spring wound around a sketch circle's axis, at the circle's diameter.
+class CoilFeature : public ToolFeature {
+public:
+    struct Params {
+        std::string sketchId;
+        int circle = -1; // a circle (or arc) of the sketch
+        double turns = 5.0;
+        double height = 20.0; // along the sketch normal; negative goes the other way
+        double section = 2.0; // diameter of the wire
+        BodyOperation operation = BodyOperation::NewBody;
+    };
+
+    CoilFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return "Coil"; }
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    [[nodiscard]] kernel::Shape tool(const core::ComputeContext& context, const kernel::Shape& body) const override;
+    [[nodiscard]] BodyOperation operation() const override { return m_params.operation; }
+
+    static kernel::Shape buildTool(const Params& params,
+                                   const std::function<const SketchFeature*(const std::string&)>& find);
+
+private:
+    Params m_params;
+};
+
 } // namespace fission::features

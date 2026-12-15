@@ -661,6 +661,50 @@ constexpr Names<features::CombineFeature::Operation, 3> kCombineOps{{{
     {features::CombineFeature::Operation::Intersect, "intersect"},
 }}};
 
+Json writePipe(const features::PipeFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["pathSketch"] = p.pathSketchId;
+    j["pathCurve"] = p.pathCurve;
+    j["diameter"] = p.diameter;
+    j["wall"] = p.wall;
+    j["operation"] = kOperations.name(p.operation);
+    return j;
+}
+
+std::unique_ptr<core::Feature> readPipe(const std::string& id, const std::string& name, const Json& j) {
+    features::PipeFeature::Params p;
+    p.pathSketchId = j.at("pathSketch").string();
+    p.pathCurve = j.at("pathCurve").integer();
+    p.diameter = j.at("diameter").number();
+    p.wall = j.number("wall", 0.0);
+    p.operation = kOperations.value(j.at("operation").string());
+    return std::make_unique<features::PipeFeature>(id, name, p);
+}
+
+Json writeCoil(const features::CoilFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["sketch"] = p.sketchId;
+    j["circle"] = p.circle;
+    j["turns"] = p.turns;
+    j["height"] = p.height;
+    j["section"] = p.section;
+    j["operation"] = kOperations.name(p.operation);
+    return j;
+}
+
+std::unique_ptr<core::Feature> readCoil(const std::string& id, const std::string& name, const Json& j) {
+    features::CoilFeature::Params p;
+    p.sketchId = j.at("sketch").string();
+    p.circle = j.at("circle").integer();
+    p.turns = j.at("turns").number();
+    p.height = j.at("height").number();
+    p.section = j.at("section").number();
+    p.operation = kOperations.value(j.at("operation").string());
+    return std::make_unique<features::CoilFeature>(id, name, p);
+}
+
 constexpr Names<features::MoveFeature::Axis, 3> kMoveAxes{{{
     {features::MoveFeature::Axis::X, "x"},
     {features::MoveFeature::Axis::Y, "y"},
@@ -858,6 +902,12 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* pt = dynamic_cast<const features::PatternFeature*>(&f)) {
             fj["type"] = "pattern";
             fj["pattern"] = writePattern(*pt);
+        } else if (const auto* pi = dynamic_cast<const features::PipeFeature*>(&f)) {
+            fj["type"] = "pipe";
+            fj["pipe"] = writePipe(*pi);
+        } else if (const auto* co = dynamic_cast<const features::CoilFeature*>(&f)) {
+            fj["type"] = "coil";
+            fj["coil"] = writeCoil(*co);
         } else if (const auto* lo = dynamic_cast<const features::LoftFeature*>(&f)) {
             fj["type"] = "loft";
             fj["loft"] = writeLoft(*lo);
@@ -977,6 +1027,10 @@ void designFromJson(const std::string& text, core::Document& document) {
                 f = readHole(id, name, fj.at("hole"));
             } else if (type == "pattern") {
                 f = readPattern(id, name, fj.at("pattern"));
+            } else if (type == "pipe") {
+                f = readPipe(id, name, fj.at("pipe"));
+            } else if (type == "coil") {
+                f = readCoil(id, name, fj.at("coil"));
             } else if (type == "loft") {
                 f = readLoft(id, name, fj.at("loft"));
             } else if (type == "sweep") {
