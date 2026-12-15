@@ -5,6 +5,9 @@
 
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepTools.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopoDS_Shape.hxx>
 #include <BRep_Builder.hxx>
 #include <Standard_Failure.hxx>
 
@@ -19,8 +22,16 @@ std::string toBrep(const Shape& shape) {
     // Write a fresh copy: OCCT keeps bookkeeping flags on shapes (e.g. "checked" once a
     // check has looked at them) and older versions write them, which would make the same
     // shape save differently depending on what was done with it.
+    TopoDS_Shape copy = BRepBuilderAPI_Copy(occt::native(shape), true, false).Shape();
+    TopTools_IndexedMapOfShape parts;
+    TopExp::MapShapes(copy, parts);
+    for (int i = 1; i <= parts.Extent(); ++i) {
+        TopoDS_Shape part = parts(i);
+        part.Checked(false);
+    }
+    copy.Checked(false);
     std::ostringstream out;
-    BRepTools::Write(BRepBuilderAPI_Copy(occt::native(shape), true, false).Shape(), out);
+    BRepTools::Write(copy, out);
     return out.str();
 }
 
