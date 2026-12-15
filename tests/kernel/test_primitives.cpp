@@ -1,4 +1,5 @@
 #include "fission/kernel/Booleans.h"
+#include "fission/kernel/Brep.h"
 #include "fission/kernel/Error.h"
 #include "fission/kernel/Primitives.h"
 #include "fission/kernel/Properties.h"
@@ -38,4 +39,13 @@ TEST_CASE("Null shape properties are zero", "[kernel]") {
     CHECK(volume(empty) == 0.0);
     CHECK(faceCount(empty) == 0);
     CHECK_THROWS_AS(fuse(empty, makeBox(1.0, 1.0, 1.0)), KernelError);
+}
+
+TEST_CASE("Saving a shape gives the same text whatever has looked at it", "[kernel]") {
+    // Checking a shape marks it as checked; some OCCT versions wrote that mark out.
+    const fission::kernel::Shape box = fission::kernel::makeBox(10, 20, 30);
+    const std::string before = fission::kernel::toBrep(box);
+    CHECK(fission::kernel::isValid(box));
+    CHECK(fission::kernel::toBrep(box) == before);
+    CHECK(fission::kernel::toBrep(fission::kernel::fromBrep(before)) == before);
 }
