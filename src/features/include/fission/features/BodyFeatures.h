@@ -1,0 +1,100 @@
+#pragma once
+
+#include "fission/core/Feature.h"
+#include "fission/kernel/Planar.h"
+
+#include <string>
+#include <vector>
+
+namespace fission::features {
+
+// Bodies are referred to by a point on them, like edges and faces (see kernel/Modify.h).
+// Resolves them to solid indices of `body`; throws if one has gone or none are given.
+std::vector<int> resolveBodies(const kernel::Shape& body, const std::vector<kernel::Point3>& refs);
+
+// Fusion's Move/Copy of bodies: a translation, then a turn about an axis through the middle
+// of the moved bodies. With `copy` the originals stay where they were.
+class MoveFeature : public core::Feature {
+public:
+    enum class Axis {
+        X,
+        Y,
+        Z,
+    };
+    struct Params {
+        std::vector<kernel::Point3> bodies;
+        double dx = 0.0;
+        double dy = 0.0;
+        double dz = 0.0;
+        Axis axis = Axis::Z;
+        double angle = 0.0; // degrees
+        bool copy = false;
+    };
+
+    MoveFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return m_params.copy ? "Copy" : "Move"; }
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    static kernel::Shape apply(const kernel::Shape& body, const Params& params);
+
+protected:
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+
+private:
+    Params m_params;
+};
+
+// Fusion's Mirror of bodies: reflected copies across a plane, kept as new bodies or joined
+// to the bodies they were made from.
+class MirrorFeature : public core::Feature {
+public:
+    struct Params {
+        std::vector<kernel::Point3> bodies;
+        std::string planeName = "YZ"; // for display: "XY", "XZ", "YZ", "Face" or a plane's name
+        kernel::Plane plane = kernel::Plane::yz();
+        bool join = true;
+    };
+
+    MirrorFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return "Mirror"; }
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    static kernel::Shape apply(const kernel::Shape& body, const Params& params);
+
+protected:
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+
+private:
+    Params m_params;
+};
+
+// Fusion's Press Pull on faces (Offset Face): moves faces along their normals, the faces
+// around them stretching to follow. Positive distances add material.
+class PressPullFeature : public core::Feature {
+public:
+    struct Params {
+        std::vector<kernel::Point3> faces;
+        double distance = 5.0;
+    };
+
+    PressPullFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return "Press Pull"; }
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    static kernel::Shape apply(const kernel::Shape& body, const Params& params);
+    static std::vector<kernel::Shape> resolve(const kernel::Shape& body, const Params& params);
+
+protected:
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+
+private:
+    Params m_params;
+};
+
+} // namespace fission::features

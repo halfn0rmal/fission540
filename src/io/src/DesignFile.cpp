@@ -6,6 +6,7 @@
 #include "fission/features/DressUpFeature.h"
 #include "fission/features/HoleFeature.h"
 #include "fission/features/PatternFeature.h"
+#include "fission/features/BodyFeatures.h"
 #include "fission/features/ExtrudeFeature.h"
 #include "fission/features/RevolveFeature.h"
 #include "fission/features/ImportedBodyFeature.h"
@@ -509,6 +510,86 @@ std::unique_ptr<core::Feature> readPattern(const std::string& id, const std::str
     return std::make_unique<features::PatternFeature>(id, name, p);
 }
 
+Json pointsJson(const std::vector<kernel::Point3>& points) {
+    Json a = Json::array();
+    for (const auto& r : points) {
+        a.push(vec3(r.x, r.y, r.z));
+    }
+    return a;
+}
+
+std::vector<kernel::Point3> readPoints(const Json& j) {
+    std::vector<kernel::Point3> out;
+    for (const Json& r : j.items()) {
+        const auto v = readVec3(r);
+        out.push_back({v[0], v[1], v[2]});
+    }
+    return out;
+}
+
+constexpr Names<features::MoveFeature::Axis, 3> kMoveAxes{{{
+    {features::MoveFeature::Axis::X, "x"},
+    {features::MoveFeature::Axis::Y, "y"},
+    {features::MoveFeature::Axis::Z, "z"},
+}}};
+
+Json writeMove(const features::MoveFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["bodies"] = pointsJson(p.bodies);
+    j["translate"] = vec3(p.dx, p.dy, p.dz);
+    j["axis"] = kMoveAxes.name(p.axis);
+    j["angle"] = p.angle;
+    j["copy"] = p.copy;
+    return j;
+}
+
+std::unique_ptr<core::Feature> readMove(const std::string& id, const std::string& name, const Json& j) {
+    features::MoveFeature::Params p;
+    p.bodies = readPoints(j.at("bodies"));
+    const auto t = readVec3(j.at("translate"));
+    p.dx = t[0];
+    p.dy = t[1];
+    p.dz = t[2];
+    p.axis = kMoveAxes.value(j.at("axis").string());
+    p.angle = j.number("angle", 0.0);
+    p.copy = j.boolean("copy", false);
+    return std::make_unique<features::MoveFeature>(id, name, p);
+}
+
+Json writeMirror(const features::MirrorFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["bodies"] = pointsJson(p.bodies);
+    j["planeName"] = p.planeName;
+    j["plane"] = planeJson(p.plane);
+    j["join"] = p.join;
+    return j;
+}
+
+std::unique_ptr<core::Feature> readMirror(const std::string& id, const std::string& name, const Json& j) {
+    features::MirrorFeature::Params p;
+    p.bodies = readPoints(j.at("bodies"));
+    p.planeName = j.string("planeName", "Plane");
+    p.plane = readPlane(j.at("plane"));
+    p.join = j.boolean("join", true);
+    return std::make_unique<features::MirrorFeature>(id, name, p);
+}
+
+Json writePressPull(const features::PressPullFeature& f) {
+    Json j = Json::object();
+    j["faces"] = pointsJson(f.params().faces);
+    j["distance"] = f.params().distance;
+    return j;
+}
+
+std::unique_ptr<core::Feature> readPressPull(const std::string& id, const std::string& name, const Json& j) {
+    features::PressPullFeature::Params p;
+    p.faces = readPoints(j.at("faces"));
+    p.distance = j.at("distance").number();
+    return std::make_unique<features::PressPullFeature>(id, name, p);
+}
+
 Json writeBox(const features::BoxFeature& f) {
     const auto& p = f.params();
     Json j = Json::object();
@@ -570,6 +651,15 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* pt = dynamic_cast<const features::PatternFeature*>(&f)) {
             fj["type"] = "pattern";
             fj["pattern"] = writePattern(*pt);
+        } else if (const auto* mv = dynamic_cast<const features::MoveFeature*>(&f)) {
+            fj["type"] = "move";
+            fj["move"] = writeMove(*mv);
+        } else if (const auto* mi = dynamic_cast<const features::MirrorFeature*>(&f)) {
+            fj["type"] = "mirror";
+            fj["mirror"] = writeMirror(*mi);
+        } else if (const auto* pp = dynamic_cast<const features::PressPullFeature*>(&f)) {
+            fj["type"] = "pressPull";
+            fj["pressPull"] = writePressPull(*pp);
         } else if (const auto* b = dynamic_cast<const features::BoxFeature*>(&f)) {
             fj["type"] = "box";
             fj["box"] = writeBox(*b);
@@ -622,6 +712,12 @@ void designFromJson(const std::string& text, core::Document& document) {
                 f = readHole(id, name, fj.at("hole"));
             } else if (type == "pattern") {
                 f = readPattern(id, name, fj.at("pattern"));
+            } else if (type == "move") {
+                f = readMove(id, name, fj.at("move"));
+            } else if (type == "mirror") {
+                f = readMirror(id, name, fj.at("mirror"));
+            } else if (type == "pressPull") {
+                f = readPressPull(id, name, fj.at("pressPull"));
             } else if (type == "box") {
                 f = readBox(id, name, fj.at("box"));
             } else if (type == "import") {

@@ -5,6 +5,23 @@
 #include "fission/kernel/occt/Native.h"
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <BRepOffset_MakeOffset.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepLProp_SLProps.hxx>
+#include <BRep_Tool.hxx>
+#include <Geom2d_Curve.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <BRepTools.hxx>
+#include <Bnd_Box.hxx>
+#include <GProp_GProps.hxx>
+#include <gp_Pln.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -261,6 +278,289 @@ Shape rotated(const Shape& shape, Point3 axisOrigin, Vec3 axisDirection, double 
     gp_Trsf t;
     t.SetRotation(gp_Ax1(toPnt(axisOrigin), gp_Dir(axisDirection.x, axisDirection.y, axisDirection.z)), angle);
     return occt::wrap(BRepBuilderAPI_Transform(occt::native(shape), t, true).Shape());
+}
+
+std::vector<Shape> solidsOf(const Shape& shape) {
+    std::vector<Shape> out;
+    if (shape.isNull()) {
+        return out;
+    }
+    for (TopExp_Explorer ex(occt::native(shape), TopAbs_SOLID); ex.More(); ex.Next()) {
+        out.push_back(occt::wrap(ex.Current()));
+    }
+    return out;
+}
+
+std::optional<int> solidAt(const Shape& body, Point3 p, double tolerance) {
+    const auto solids = solidsOf(body);
+    const gp_Pnt pnt = toPnt(p);
+    std::optional<int> found;
+    double best = tolerance;
+    for (std::size_t i = 0; i < solids.size(); ++i) {
+        const double d = distance(occt::native(solids[i]), pnt);
+        if (d <= best) {
+            best = d;
+            found = static_cast<int>(i);
+        }
+    }
+    return found;
+}
+
+Point3 boxCentre(const Shape& shape) {
+    if (shape.isNull()) {
+        return {};
+    }
+    Bnd_Box box;
+    BRepBndLib::Add(occt::native(shape), box);
+    if (box.IsVoid()) {
+        return {};
+    }
+    double x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    return {(x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0};
+}
+
+Shape mirrored(const Shape& shape, Point3 origin, Vec3 normal) {
+    if (std::sqrt(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z) < 1e-12) {
+        throw KernelError("The mirror plane has no direction");
+    }
+    gp_Trsf t;
+    t.SetMirror(gp_Ax2(toPnt(origin), gp_Dir(normal.x, normal.y, normal.z)));
+    return occt::wrap(BRepBuilderAPI_Transform(occt::native(shape), t, true).Shape());
+}
+
+namespace {
+
+// The outward normal of a planar face (its surface normal, flipped for reversed faces).
+std::optional<gp_Dir> outwardNormal(const TopoDS_Face& face) {
+    BRepAdaptor_Surface surface(face);
+    if (surface.GetType() != GeomAbs_Plane) {
+        return std::nullopt;
+    }
+    gp_Dir n = surface.Plane().Axis().Direction();
+    if (face.Orientation() == TopAbs_REVERSED) {
+        n.Reverse();
+    }
+    return n;
+}
+
+bool validSolid(const TopoDS_Shape& s) {
+    if (s.IsNull()) {
+        return false;
+    }
+    TopExp_Explorer ex(s, TopAbs_SOLID);
+    if (!ex.More()) {
+        return false;
+    }
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(s, props);
+    return props.Mass() > 1e-9 && BRepCheck_Analyzer(s).IsValid();
+}
+
+// True offset: the faces move and their neighbours stretch to meet them.
+TopoDS_Shape offsetBySurface(const TopoDS_Shape& solid, const std::vector<TopoDS_Shape>& faces, double distance) {
+    BRepOffset_MakeOffset make;
+    make.Initialize(solid, 0.0, 1e-4, BRepOffset_Skin, false, false, GeomAbs_Intersection, false);
+    for (const TopoDS_Shape& f : faces) {
+        make.SetOffsetOnFace(TopoDS::Face(f), distance);
+    }
+    make.MakeOffsetShape();
+    if (!make.IsDone()) {
+        return {};
+    }
+    TopoDS_Shape out = make.Shape();
+    // The result can come back as a shell; close it into a solid if so.
+    if (TopExp_Explorer(out, TopAbs_SOLID).More() == Standard_False) {
+        return {};
+    }
+    return out;
+}
+
+// Fallback for flat faces: add (or cut) the slab the face sweeps through.
+TopoDS_Shape offsetByPrism(const TopoDS_Shape& solid, const std::vector<TopoDS_Shape>& faces, double distance) {
+    TopoDS_Shape result = solid;
+    for (const TopoDS_Shape& f : faces) {
+        const auto n = outwardNormal(TopoDS::Face(f));
+        if (!n) {
+            return {};
+        }
+        const gp_Vec sweep = gp_Vec(*n) * distance;
+        const TopoDS_Shape slab = BRepPrimAPI_MakePrism(f, sweep).Shape();
+        if (distance > 0.0) {
+            BRepAlgoAPI_Fuse op(result, slab);
+            if (!op.IsDone() || op.HasErrors()) {
+                return {};
+            }
+            result = op.Shape();
+        } else {
+            BRepAlgoAPI_Cut op(result, slab);
+            if (!op.IsDone() || op.HasErrors()) {
+                return {};
+            }
+            result = op.Shape();
+        }
+    }
+    return occt::native(unifyFaces(occt::wrap(result)));
+}
+
+// A big box covering the side of the plane through `origin` (normal `n`) from offset `from`
+// to `to` along n; `reach` bounds everything else.
+TopoDS_Shape slabBox(const gp_Pnt& origin, const gp_Dir& n, double from, double to, double reach) {
+    const gp_Ax2 frame(origin.Translated(gp_Vec(n) * from), n);
+    gp_Pnt corner = frame.Location().Translated(-gp_Vec(frame.XDirection()) * reach - gp_Vec(frame.YDirection()) * reach);
+    const gp_Ax2 placed(corner, n, frame.XDirection());
+    return BRepPrimAPI_MakeBox(placed, 2.0 * reach, 2.0 * reach, to - from).Shape();
+}
+
+// Whether `other` meets a flat face (outward normal `n`) smoothly along `edge`: its
+// normal there is parallel to the face's, as a round's is.
+bool smoothAlong(const TopoDS_Edge& edge, const TopoDS_Face& other, const gp_Dir& n) {
+    double first = 0.0;
+    double last = 0.0;
+    const Handle(Geom2d_Curve) uv = BRep_Tool::CurveOnSurface(edge, other, first, last);
+    if (uv.IsNull()) {
+        return false;
+    }
+    const gp_Pnt2d mid = uv->Value((first + last) / 2.0);
+    BRepAdaptor_Surface surface(other);
+    BRepLProp_SLProps props(surface, mid.X(), mid.Y(), 1, 1e-7);
+    if (!props.IsNormalDefined()) {
+        return false;
+    }
+    return std::abs(std::abs(props.Normal().Dot(n)) - 1.0) < 1e-4;
+}
+
+// Stretch for a flat face on the outside of the solid whose edges are rounded: cut the solid
+// below the rounds, move the top part, and fill (or close) the gap with the cut's prism.
+// Keeps the rounds as they were, as Fusion does. Empty if it does not apply.
+TopoDS_Shape offsetByStretch(const TopoDS_Shape& solid, const TopoDS_Face& face, double distance) {
+    const auto n = outwardNormal(face);
+    if (!n) {
+        return {};
+    }
+    const gp_Pnt top = BRepAdaptor_Surface(face).Plane().Location();
+    auto level = [&](const gp_Pnt& p) { return gp_Vec(top, p).Dot(gp_Vec(*n)); };
+    Bnd_Box box;
+    BRepBndLib::Add(solid, box);
+    double x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    const double reach = 4.0 * gp_Pnt(x0, y0, z0).Distance(gp_Pnt(x1, y1, z1)) + 10.0;
+    // How deep the non-flat faces next to the face reach below it.
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(solid, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    double depth = 0.0;
+    for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+        const int i = edgeFaces.FindIndex(e.Current());
+        if (i == 0) {
+            continue;
+        }
+        for (const TopoDS_Shape& other : edgeFaces(i)) {
+            if (other.IsSame(face) || BRepAdaptor_Surface(TopoDS::Face(other)).GetType() == GeomAbs_Plane ||
+                !smoothAlong(TopoDS::Edge(e.Current()), TopoDS::Face(other), *n)) {
+                continue;
+            }
+            Bnd_Box ob;
+            BRepBndLib::Add(other, ob);
+            double a0 = 0, b0 = 0, c0 = 0, a1 = 0, b1 = 0, c1 = 0;
+            ob.Get(a0, b0, c0, a1, b1, c1);
+            for (const gp_Pnt& p : {gp_Pnt(a0, b0, c0), gp_Pnt(a1, b0, c0), gp_Pnt(a0, b1, c0), gp_Pnt(a1, b1, c0),
+                                    gp_Pnt(a0, b0, c1), gp_Pnt(a1, b0, c1), gp_Pnt(a0, b1, c1), gp_Pnt(a1, b1, c1)}) {
+                depth = std::max(depth, -level(p));
+            }
+        }
+    }
+    if (depth <= 0.0) {
+        return {}; // no rounds: the plain offset is exact
+    }
+    const double cut = -(depth * 1.05 + 1e-3); // the cut level, below the rounds
+    if (distance < 0.0 && cut + distance < -reach / 4.0) {
+        return {};
+    }
+    // Nothing may stick out past the face.
+    BRepAlgoAPI_Common above(solid, slabBox(top, *n, 1e-6, reach, reach));
+    if (above.IsDone() && !above.HasErrors()) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(above.Shape(), props);
+        if (props.Mass() > 1e-9) {
+            return {};
+        }
+    }
+    const TopoDS_Shape lowerBox = slabBox(top, *n, -reach, cut + std::min(distance, 0.0), reach);
+    const TopoDS_Shape upperBox = slabBox(top, *n, cut, reach, reach);
+    BRepAlgoAPI_Common lower(solid, lowerBox);
+    BRepAlgoAPI_Common upper(solid, upperBox);
+    if (!lower.IsDone() || lower.HasErrors() || !upper.IsDone() || upper.HasErrors()) {
+        return {};
+    }
+    gp_Trsf move;
+    move.SetTranslation(gp_Vec(*n) * distance);
+    TopTools_ListOfShape pieces;
+    pieces.Append(BRepBuilderAPI_Transform(upper.Shape(), move, true).Shape());
+    if (distance > 0.0) {
+        // The gap: the upper part's faces on the cut plane, swept up.
+        for (TopExp_Explorer f(upper.Shape(), TopAbs_FACE); f.More(); f.Next()) {
+            const TopoDS_Face& cf = TopoDS::Face(f.Current());
+            BRepAdaptor_Surface surface(cf);
+            if (surface.GetType() != GeomAbs_Plane ||
+                std::abs(std::abs(surface.Plane().Axis().Direction().Dot(*n)) - 1.0) > 1e-9 ||
+                std::abs(level(surface.Plane().Location()) - cut) > 1e-6) {
+                continue;
+            }
+            pieces.Append(BRepPrimAPI_MakePrism(cf, gp_Vec(*n) * distance).Shape());
+        }
+    }
+    TopTools_ListOfShape args;
+    args.Append(lower.Shape());
+    BRepAlgoAPI_Fuse fuse;
+    fuse.SetArguments(args);
+    fuse.SetTools(pieces);
+    fuse.Build();
+    if (!fuse.IsDone() || fuse.HasErrors()) {
+        return {};
+    }
+    int solids = 0;
+    for (TopExp_Explorer ex(fuse.Shape(), TopAbs_SOLID); ex.More(); ex.Next()) {
+        ++solids;
+    }
+    if (solids != 1) {
+        return {}; // the cut went somewhere it should not have
+    }
+    return occt::native(unifyFaces(occt::wrap(fuse.Shape())));
+}
+
+} // namespace
+
+Shape offsetFaces(const Shape& body, const std::vector<Shape>& faces, double distance) {
+    if (faces.empty()) {
+        throw KernelError("No faces selected");
+    }
+    if (std::abs(distance) < 1e-9) {
+        return body;
+    }
+    try {
+        return perSolid(body, faces, TopAbs_FACE, [distance](const TopoDS_Shape& solid, const auto& mine) {
+            TopoDS_Shape out;
+            try {
+                if (mine.size() == 1 && mine.front().ShapeType() == TopAbs_FACE) {
+                    out = offsetByStretch(solid, TopoDS::Face(mine.front()), distance);
+                }
+                if (!validSolid(out)) {
+                    out = offsetBySurface(solid, mine, distance);
+                }
+            } catch (const Standard_Failure&) {
+                out.Nullify();
+            }
+            if (!validSolid(out)) {
+                out = offsetByPrism(solid, mine, distance);
+            }
+            if (!validSolid(out)) {
+                throw KernelError("The faces could not be moved that far");
+            }
+            return out;
+        });
+    } catch (const Standard_Failure&) {
+        throw KernelError("The faces could not be moved that far");
+    }
 }
 
 Shape fuseAll(const std::vector<Shape>& shapes) {

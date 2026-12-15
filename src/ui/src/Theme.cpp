@@ -477,6 +477,43 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["pressPull"] = [](QPainter& p) {
+            // A block whose top face is pulled up, the face lit and an arrow both ways.
+            block(p, {14, 30}, 20, 10, kFace);
+            const QPointF t(14, 20);
+            const QPolygonF top{t, t + QPointF(-10, -5), t + QPointF(0, -10), t + QPointF(10, -5)};
+            p.setPen(pen(kBlue, 1.3));
+            p.setBrush(kLightBlue);
+            p.drawPolygon(top);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.8));
+            p.drawLine(QPointF(27, 7), QPointF(27, 21));
+            arrowHead(p, {27, 3.5}, {27, 9}, 4.2, kBlue);
+            arrowHead(p, {27, 24.5}, {27, 19}, 4.2, kBlue);
+        };
+        d["move"] = [](QPainter& p) {
+            // A four-way move cross over a small block.
+            block(p, {16, 25}, 12, 6, kFace);
+            p.setPen(pen(kBlue, 1.8));
+            p.drawLine(QPointF(16, 6), QPointF(16, 26));
+            p.drawLine(QPointF(6, 16), QPointF(26, 16));
+            arrowHead(p, {16, 3}, {16, 8}, 4.2, kBlue);
+            arrowHead(p, {16, 29}, {16, 24}, 4.2, kBlue);
+            arrowHead(p, {3, 16}, {8, 16}, 4.2, kBlue);
+            arrowHead(p, {29, 16}, {24, 16}, 4.2, kBlue);
+        };
+        d["mirrorBody"] = [](QPainter& p) {
+            // A body and its reflection across a dashed plane.
+            p.setPen(pen(kInk, 1.3));
+            p.setBrush(kFace);
+            p.drawPolygon(QPolygonF{{4, 26}, {4, 10}, {9, 6}, {13, 6}, {13, 26}});
+            p.setPen(pen(kBlue, 1.3));
+            p.setBrush(kLightBlue);
+            p.drawPolygon(QPolygonF{{28, 26}, {28, 10}, {23, 6}, {19, 6}, {19, 26}});
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kOrange, 1.4, Qt::DashLine));
+            p.drawLine(QPointF(16, 3), QPointF(16, 29));
+        };
         d["import"] = [](QPainter& p) {
             p.setPen(pen(kInk, 1.8));
             p.drawPolyline(QPolygonF{{5, 18}, {5, 27}, {27, 27}, {27, 18}});

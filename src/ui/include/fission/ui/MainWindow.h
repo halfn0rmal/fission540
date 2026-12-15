@@ -5,6 +5,7 @@
 #include "fission/features/DressUpFeature.h"
 #include "fission/features/HoleFeature.h"
 #include "fission/features/PatternFeature.h"
+#include "fission/features/BodyFeatures.h"
 #include "fission/features/ExtrudeFeature.h"
 #include "fission/features/RevolveFeature.h"
 #include "fission/kernel/Shape.h"
@@ -96,6 +97,14 @@ private:
     void startPattern(features::PatternFeature::Kind kind, const std::string& editFeatureId = {});
     // Shows the command's panel and locks the other model commands until it closes.
     void openCommandPanel();
+    void startMove(const std::string& editFeatureId = {});
+    void startMirror(const std::string& editFeatureId = {});
+    void startPressPull(const std::string& editFeatureId = {});
+    // Whether the running command picks bodies, edges or faces of the body (not profiles).
+    [[nodiscard]] bool pickingBody() const;
+    // Body commands: toggles the solid (or face, for Press Pull) under a click.
+    void bodyCommandClick(const kernel::Point3& at);
+    void showBodySelection();
     void editFeature(std::size_t index);
     void deleteFeature(std::size_t index);
 
@@ -141,6 +150,9 @@ private:
     QAction* m_shellAction = nullptr;
     QAction* m_holeAction = nullptr;
     QAction* m_planeAction = nullptr;
+    QAction* m_moveAction = nullptr;
+    QAction* m_mirrorAction = nullptr;
+    QAction* m_pressPullAction = nullptr;
 
     // Choosing a sketch plane.
     bool m_pickingPlane = false;
@@ -164,6 +176,9 @@ private:
         Plane,
         Hole,
         Pattern,
+        Move,
+        Mirror,
+        PressPull,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -178,10 +193,14 @@ private:
     features::ConstructionPlaneFeature::Params m_planeParams;
     features::HoleFeature::Params m_holeParams;
     features::PatternFeature::Params m_patternParams;
+    features::MoveFeature::Params m_moveParams;
+    features::MirrorFeature::Params m_mirrorParams;
+    features::PressPullFeature::Params m_pressParams;
     // Further inputs of the open panel, in the order the command adds them.
     std::vector<QComboBox*> m_panelChoices;
     std::vector<QDoubleSpinBox*> m_panelLengths;
     std::vector<QSpinBox*> m_panelCounts;
+    std::vector<QLabel*> m_panelLabels;
     std::vector<std::string> m_choiceIds; // feature ids behind the first choice (hole sketch, pattern source)
     std::vector<std::string> m_constructionIds; // construction planes shown, by display tag
     std::string m_axisSketchId;     // whose lines m_panelAxis lists

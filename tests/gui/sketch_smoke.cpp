@@ -3,6 +3,7 @@
 //   build/<preset>/tests/fission_gui_smoke [screenshot-dir]
 // Exits non-zero if the modelled result is wrong.
 
+#include "fission/features/BodyFeatures.h"
 #include "fission/features/SketchFeature.h"
 #include "fission/io/DesignFile.h"
 #include "fission/kernel/Properties.h"
@@ -485,6 +486,50 @@ int main(int argc, char* argv[]) {
                 actual, drilled);
     ok = ok && near(actual, drilled, 1e-6);
 
+    // Press Pull the top face up 5 mm, mirror the body across YZ (joined: it touches the
+    // plane), then copy the whole thing 40 mm up.
+    const kernel::Shape beforePull = w.document().body();
+    trigger("&Press Pull");
+    QTest::qWait(300);
+    QDialog* pullPanel = panelTitled("Press Pull");
+    click(at(30, 20, 15));
+    QTest::qWait(300);
+    pullPanel->findChildren<QDoubleSpinBox*>().at(0)->setValue(5.0);
+    QTest::qWait(400);
+    screenshot("9a-press-pull");
+    accept(pullPanel);
+    const double pulled = kernel::volume(features::PressPullFeature::apply(beforePull, {{{30, 20, 15}}, 5.0}));
+    actual = kernel::volume(w.document().body());
+    std::printf("press pull %.3f (expected %.3f, more than %.3f)\n", actual, pulled, drilled);
+    ok = ok && near(actual, pulled, 1e-6) && pulled > drilled + 100.0;
+
+    trigger("M&irror");
+    QTest::qWait(300);
+    QDialog* mirrorPanel = panelTitled("Mirror");
+    QTest::qWait(300);
+    screenshot("9b-mirror");
+    accept(mirrorPanel);
+    const double mirroredVolume = kernel::volume(w.document().body());
+    std::printf("mirror %.3f (expected %.3f), %d bodies\n", mirroredVolume, 2.0 * pulled,
+                kernel::solidCount(w.document().body()));
+    ok = ok && near(mirroredVolume, 2.0 * pulled, 1e-6) && kernel::solidCount(w.document().body()) == 1;
+
+    trigger("&Move/Copy");
+    QTest::qWait(300);
+    QDialog* movePanel = panelTitled("Move/Copy");
+    movePanel->findChildren<QComboBox*>().at(0)->setCurrentIndex(1); // copy
+    movePanel->findChildren<QDoubleSpinBox*>().at(2)->setValue(40.0);
+    movePanel->findChildren<QDoubleSpinBox*>().at(3)->setValue(30.0);
+    QTest::qWait(400);
+    window->viewport()->fitAll();
+    screenshot("9c-copy");
+    accept(movePanel);
+    trigger("Home");
+    screenshot("9d-bodies");
+    const double finalVolume = kernel::volume(w.document().body());
+    std::printf("copy %.3f (expected %.3f), %d bodies\n", finalVolume, 4.0 * pulled, kernel::solidCount(w.document().body()));
+    ok = ok && near(finalVolume, 4.0 * pulled, 1e-6) && kernel::solidCount(w.document().body()) == 2;
+
     // Save, reopen, and check the design rebuilds the same.
     const QString file = QDir::temp().filePath("fission540-smoke.f540");
     io::saveDesign(w.document(), file.toStdString());
@@ -494,7 +539,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, drilled, 1e-9) && w.document().timeline().size() == 10;
+    ok = ok && near(reopened, finalVolume, 1e-9) && w.document().timeline().size() == 13;
     screenshot("8-reopened");
     QFile::remove(file);
 

@@ -49,6 +49,9 @@
 namespace fission::ui {
 
 using features::ConstructionPlaneFeature;
+using features::MirrorFeature;
+using features::MoveFeature;
+using features::PressPullFeature;
 using features::DressUpFeature;
 using features::HoleFeature;
 using features::PatternFeature;
@@ -427,7 +430,19 @@ void MainWindow::createActions() {
     QAction* shell = modifyMenu->addAction(icon("shell"), tr("&Shell"));
     shell->setToolTip(tr("Hollow the body, opening the faces you pick"));
     connect(shell, &QAction::triggered, this, [this] { startDressUp(DressUpFeature::Kind::Shell); });
-    for (QAction* a : {fillet, chamfer, shell}) {
+    QAction* pressPull = modifyMenu->addAction(icon("pressPull"), tr("&Press Pull"));
+    pressPull->setShortcut(QKeySequence(Qt::Key_Q));
+    pressPull->setToolTip(tr("Push or pull faces (Q)"));
+    connect(pressPull, &QAction::triggered, this, [this] { startPressPull(); });
+    modifyMenu->addSeparator();
+    QAction* move = modifyMenu->addAction(icon("move"), tr("&Move/Copy"));
+    move->setShortcut(QKeySequence(Qt::Key_M));
+    move->setToolTip(tr("Move, turn or copy bodies (M)"));
+    connect(move, &QAction::triggered, this, [this] { startMove(); });
+    QAction* mirror = createMenu->addAction(icon("mirrorBody"), tr("M&irror"));
+    mirror->setToolTip(tr("Mirror bodies across a plane"));
+    connect(mirror, &QAction::triggered, this, [this] { startMirror(); });
+    for (QAction* a : {fillet, chamfer, shell, pressPull, move, mirror}) {
         m_modelActions.push_back(a);
     }
 
@@ -446,8 +461,11 @@ void MainWindow::createActions() {
     m_shellAction = shell;
     m_holeAction = hole;
     m_planeAction = offsetPlane;
+    m_moveAction = move;
+    m_mirrorAction = mirror;
+    m_pressPullAction = pressPull;
     for (QAction* a : {sketchButton, extrude, revolve, box, fillet, chamfer, shell, hole, rectPattern, circPattern,
-                       offsetPlane}) {
+                       offsetPlane, pressPull, move, mirror}) {
         connect(a, &QAction::triggered, this, [this, a] { m_lastModelCommand = a; });
     }
 
@@ -463,10 +481,11 @@ void MainWindow::createActions() {
 
     // The SOLID ribbon.
     Ribbon ribbon(toolbar, {tr("SOLID")}, 0);
-    ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, hole, rectPattern},
+    ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, hole, rectPattern, mirror},
                  {sketchMenu->menuAction(), nullptr, extrude, revolve, nullptr, hole, nullptr, rectPattern, circPattern,
-                  nullptr, box});
-    ribbon.group(tr("MODIFY"), {fillet, chamfer, shell}, {fillet, chamfer, nullptr, shell});
+                  mirror, nullptr, box});
+    ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, move},
+                 {pressPull, fillet, chamfer, nullptr, shell, nullptr, move});
     ribbon.group(tr("CONSTRUCT"), {offsetPlane}, {offsetPlane});
     ribbon.group(tr("INSERT"), {importAction}, {importAction});
     ribbon.group(tr("INSPECT"), {fit, home}, {fit, home});
@@ -914,18 +933,21 @@ void MainWindow::showMarkingMenu(QPoint globalPos) {
         menu->setSlot(MarkingMenu::South, MarkingMenu::fromAction(m_revolveAction));
         menu->setSlot(MarkingMenu::SouthWest, MarkingMenu::fromAction(m_fitAction));
         menu->setSlot(MarkingMenu::West, MarkingMenu::fromAction(m_homeAction, tr("Home View")));
-        menu->setSlot(MarkingMenu::NorthWest, MarkingMenu::fromAction(m_shellAction));
+        menu->setSlot(MarkingMenu::NorthWest, MarkingMenu::fromAction(m_pressPullAction));
 
         menu->addItem(MarkingMenu::fromAction(m_sketchPlaneAction));
         menu->addItem(MarkingMenu::fromAction(m_extrudeAction, tr("Extrude")));
         menu->addItem(MarkingMenu::fromAction(m_revolveAction));
         menu->addItem(MarkingMenu::fromAction(m_holeAction));
+        menu->addItem(MarkingMenu::fromAction(m_mirrorAction));
         menu->addItem(MarkingMenu::fromAction(m_planeAction));
         menu->addItem(MarkingMenu::fromAction(m_boxAction));
         menu->addSeparator();
+        menu->addItem(MarkingMenu::fromAction(m_pressPullAction));
         menu->addItem(MarkingMenu::fromAction(m_filletAction));
         menu->addItem(MarkingMenu::fromAction(m_chamferAction));
         menu->addItem(MarkingMenu::fromAction(m_shellAction));
+        menu->addItem(MarkingMenu::fromAction(m_moveAction));
         menu->addSeparator();
         menu->addItem(MarkingMenu::fromAction(m_fitAction));
         menu->addItem(MarkingMenu::fromAction(m_homeAction, tr("Home View")));
@@ -1390,6 +1412,24 @@ void MainWindow::readCommandPanel() {
         p.sinkAngle = m_panelLengths[6]->value();
         return;
     }
+    if (m_command == Command::Move) {
+        MoveFeature::Params& p = m_moveParams;
+        p.copy = m_panelChoices[0]->currentIndex() == 1;
+        p.dx = m_panelLengths[0]->value();
+        p.dy = m_panelLengths[1]->value();
+        p.dz = m_panelLengths[2]->value();
+        p.axis = static_cast<MoveFeature::Axis>(m_panelChoices[1]->currentIndex());
+        p.angle = m_panelLengths[3]->value();
+        return;
+    }
+    if (m_command == Command::Mirror) {
+        m_mirrorParams.join = m_panelChoices[1]->currentIndex() == 0;
+        return;
+    }
+    if (m_command == Command::PressPull) {
+        m_pressParams.distance = m_panelSize->value();
+        return;
+    }
     if (m_command == Command::Pattern) {
         PatternFeature::Params& p = m_patternParams;
         const int source = m_panelChoices[0]->currentIndex();
@@ -1480,6 +1520,28 @@ void MainWindow::updateCommandPreview() {
         } catch (const std::exception& e) {
             m_viewport->setBody(m_commandInput);
             m_panel->setMessage(QString::fromUtf8(e.what()));
+        }
+        return;
+    }
+    if (m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull) {
+        showBodySelection();
+        try {
+            kernel::Shape result;
+            if (m_command == Command::Move) {
+                result = MoveFeature::apply(m_commandInput, m_moveParams);
+            } else if (m_command == Command::Mirror) {
+                result = MirrorFeature::apply(m_commandInput, m_mirrorParams);
+            } else {
+                result = PressPullFeature::apply(m_commandInput, m_pressParams);
+            }
+            m_viewport->setBody(result, true);
+            m_panel->setMessage({});
+        } catch (const std::exception& e) {
+            m_viewport->setBody(m_commandInput, true);
+            const bool nothing = m_command == Command::PressPull ? m_pressParams.faces.empty()
+                                 : m_command == Command::Move    ? m_moveParams.bodies.empty()
+                                                                 : m_mirrorParams.bodies.empty();
+            m_panel->setMessage(nothing ? QString() : QString::fromUtf8(e.what()));
         }
         return;
     }
@@ -1614,6 +1676,7 @@ void MainWindow::finishCommand(bool accepted) {
     m_panelChoices.clear();
     m_panelLengths.clear();
     m_panelCounts.clear();
+    m_panelLabels.clear();
     m_viewport->clearLayer("preview");
     m_viewport->clearLayer("picked");
     m_viewport->clearLayer("planes");
@@ -1638,6 +1701,15 @@ void MainWindow::finishCommand(bool accepted) {
         break;
     case Command::Pattern:
         problem = m_patternParams.features.empty() ? tr("Pattern cancelled: nothing to pattern") : QString();
+        break;
+    case Command::Move:
+        problem = m_moveParams.bodies.empty() ? tr("Move cancelled: no bodies were selected") : QString();
+        break;
+    case Command::Mirror:
+        problem = m_mirrorParams.bodies.empty() ? tr("Mirror cancelled: no bodies were selected") : QString();
+        break;
+    case Command::PressPull:
+        problem = m_pressParams.faces.empty() ? tr("Press Pull cancelled: no faces were selected") : QString();
         break;
     default:
         break;
@@ -1673,6 +1745,15 @@ void MainWindow::finishCommand(bool accepted) {
                 id, uniqueName(m_patternParams.kind == PatternFeature::Kind::Circular ? "CircularPattern" : "RectangularPattern"),
                 m_patternParams));
             break;
+        case Command::Move:
+            timeline.insert(std::make_unique<MoveFeature>(id, uniqueName(m_moveParams.copy ? "Copy" : "Move"), m_moveParams));
+            break;
+        case Command::Mirror:
+            timeline.insert(std::make_unique<MirrorFeature>(id, uniqueName("Mirror"), m_mirrorParams));
+            break;
+        case Command::PressPull:
+            timeline.insert(std::make_unique<PressPullFeature>(id, uniqueName("PressPull"), m_pressParams));
+            break;
         case Command::None:
             break;
         }
@@ -1689,6 +1770,12 @@ void MainWindow::finishCommand(bool accepted) {
                 h->setParams(m_holeParams);
             } else if (auto* pt = dynamic_cast<PatternFeature*>(f)) {
                 pt->setParams(m_patternParams);
+            } else if (auto* mv = dynamic_cast<MoveFeature*>(f)) {
+                mv->setParams(m_moveParams);
+            } else if (auto* mi = dynamic_cast<MirrorFeature*>(f)) {
+                mi->setParams(m_mirrorParams);
+            } else if (auto* pp = dynamic_cast<PressPullFeature*>(f)) {
+                pp->setParams(m_pressParams);
             }
         }
         timeline.setMarker(m_markerBeforeEdit);
@@ -1859,6 +1946,216 @@ void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& edit
                                       : tr("Rectangular Pattern: copies of the feature along one or two directions"));
 }
 
+bool MainWindow::pickingBody() const {
+    return m_command == Command::DressUp || m_command == Command::Move || m_command == Command::Mirror ||
+           m_command == Command::PressPull;
+}
+
+namespace {
+
+// A point on a solid, to refer to it by.
+kernel::Point3 bodyRef(const kernel::Shape& solid) {
+    const auto edges = kernel::edgesOf(solid);
+    return edges.empty() ? kernel::boxCentre(solid) : kernel::edgeMidpoint(edges.front());
+}
+
+bool noBody(const kernel::Shape& body) { return body.isNull() || kernel::solidCount(body) == 0; }
+
+} // namespace
+
+void MainWindow::startMove(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<MoveFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_moveParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_moveParams = {};
+    }
+    if (noBody(m_document.body())) {
+        if (!m_commandFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(tr("There is no body to move yet"), 6000);
+        return;
+    }
+    m_commandInput = m_document.body();
+    const auto solids = kernel::solidsOf(m_commandInput);
+    if (m_moveParams.bodies.empty() && solids.size() == 1) {
+        m_moveParams.bodies = {bodyRef(solids.front())};
+    }
+    m_command = Command::Move;
+    m_extrudeParams = {};
+    const MoveFeature::Params& p = m_moveParams;
+    m_panel = new FeaturePanel(this, tr("Move/Copy"));
+    m_panelSelection = m_panel->addSelection(tr("Bodies"));
+    m_panelChoices = {m_panel->addChoice(tr("Result"), {tr("Move"), tr("Copy")}, p.copy ? 1 : 0)};
+    m_panelLengths = {
+        m_panel->addLength(tr("X distance"), p.dx),
+        m_panel->addLength(tr("Y distance"), p.dy),
+        m_panel->addLength(tr("Z distance"), p.dz),
+    };
+    m_panelChoices.push_back(m_panel->addChoice(tr("Rotate about"), {tr(kAxisNames[0]), tr(kAxisNames[1]), tr(kAxisNames[2])},
+                                                static_cast<int>(p.axis)));
+    m_panelLengths.push_back(m_panel->addAngle(tr("Angle"), p.angle));
+    m_panelLengths[3]->setMinimum(-360.0);
+    openCommandPanel();
+    statusBar()->showMessage(tr("Move/Copy: click bodies, then type the distances and angle"));
+}
+
+void MainWindow::startMirror(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<MirrorFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_mirrorParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_mirrorParams = {};
+    }
+    if (noBody(m_document.body())) {
+        if (!m_commandFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(tr("There is no body to mirror yet"), 6000);
+        return;
+    }
+    m_commandInput = m_document.body();
+    const auto solids = kernel::solidsOf(m_commandInput);
+    if (m_mirrorParams.bodies.empty() && solids.size() == 1) {
+        m_mirrorParams.bodies = {bodyRef(solids.front())};
+    }
+    m_command = Command::Mirror;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Mirror"));
+    m_panelSelection = m_panel->addSelection(tr("Bodies"));
+    m_panelLabels = {m_panel->addSelection(tr("Mirror plane"))};
+    m_panelLabels[0]->setText(QString::fromStdString(m_mirrorParams.planeName));
+    // With one body already picked, clicks on faces choose the plane.
+    m_panelChoices = {
+        m_panel->addChoice(tr("Clicking a face picks"), {tr("Bodies"), tr("Mirror plane")},
+                           m_mirrorParams.bodies.empty() ? 0 : 1),
+        m_panel->addChoice(tr("Operation"), {tr("Join"), tr("New body")}, m_mirrorParams.join ? 0 : 1),
+    };
+    showPlaneChoices();
+    openCommandPanel();
+    statusBar()->showMessage(tr("Mirror: click bodies, then an origin plane, construction plane or flat face"));
+}
+
+void MainWindow::startPressPull(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<PressPullFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_pressParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_pressParams = {};
+    }
+    if (noBody(m_document.body())) {
+        if (!m_commandFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(tr("There is no body to press or pull yet"), 6000);
+        return;
+    }
+    m_commandInput = m_document.body();
+    m_command = Command::PressPull;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Press Pull"));
+    m_panelSelection = m_panel->addSelection(tr("Faces"));
+    m_panelSize = m_panel->addLength(tr("Distance"), m_pressParams.distance);
+    m_panelSize->setSingleStep(0.5);
+    openCommandPanel();
+    statusBar()->showMessage(tr("Press Pull: click faces, then type how far to move them (negative pushes in)"));
+}
+
+void MainWindow::bodyCommandClick(const kernel::Point3& at) {
+    const double reach = std::max(8.0 * m_viewport->pixelSize(), 1e-3);
+    if (m_command == Command::PressPull) {
+        auto& refs = m_pressParams.faces;
+        const auto face = kernel::findFace(m_commandInput, at, reach);
+        if (!face) {
+            return;
+        }
+        const auto before = refs.size();
+        std::erase_if(refs, [&](const kernel::Point3& r) {
+            const auto f = kernel::findFace(m_commandInput, r, 1e-4);
+            return f && kernel::sameShape(*f, *face);
+        });
+        if (refs.size() == before) {
+            refs.push_back(kernel::pointOnFace(*face, at));
+        }
+        updateCommandPreview();
+        return;
+    }
+    auto& refs = m_command == Command::Move ? m_moveParams.bodies : m_mirrorParams.bodies;
+    const auto index = kernel::solidAt(m_commandInput, at, reach);
+    if (!index) {
+        return;
+    }
+    const auto before = refs.size();
+    std::erase_if(refs, [&](const kernel::Point3& r) { return kernel::solidAt(m_commandInput, r, 1e-4) == index; });
+    if (refs.size() == before) {
+        refs.push_back(bodyRef(kernel::solidsOf(m_commandInput)[static_cast<std::size_t>(*index)]));
+    }
+    updateCommandPreview();
+}
+
+// Highlights what the running Move, Mirror or Press Pull has picked.
+void MainWindow::showBodySelection() {
+    std::vector<viewer::DisplayItem> picked;
+    int count = 0;
+    if (m_command == Command::PressPull) {
+        try {
+            for (const kernel::Shape& f : PressPullFeature::resolve(m_commandInput, m_pressParams)) {
+                viewer::DisplayItem item;
+                item.shape = f;
+                item.style.color = kPickHighlight;
+                item.style.shaded = true;
+                item.style.transparency = 0.5;
+                picked.push_back(item);
+                ++count;
+            }
+        } catch (const std::exception&) {
+        }
+        m_panelSelection->setText(count == 0 ? tr("Click faces in the view") : tr("%n selected", nullptr, count));
+    } else {
+        const auto& refs = m_command == Command::Move ? m_moveParams.bodies : m_mirrorParams.bodies;
+        const auto solids = kernel::solidsOf(m_commandInput);
+        try {
+            for (int i : features::resolveBodies(m_commandInput, refs)) {
+                viewer::DisplayItem item;
+                item.shape = solids[static_cast<std::size_t>(i)];
+                item.style.color = kPickHighlight;
+                item.style.lineWidth = 2.0;
+                item.style.onTop = false;
+                picked.push_back(item);
+                ++count;
+            }
+        } catch (const std::exception&) {
+        }
+        m_panelSelection->setText(count == 0 ? tr("Click bodies in the view") : tr("%n selected", nullptr, count));
+    }
+    m_viewport->setLayer("picked", picked);
+}
+
 void MainWindow::editFeature(std::size_t index) {
     if (busy()) {
         return;
@@ -1878,6 +2175,12 @@ void MainWindow::editFeature(std::size_t index) {
         startHole(feature.id());
     } else if (const auto* pt = dynamic_cast<const PatternFeature*>(&feature)) {
         startPattern(pt->params().kind, feature.id());
+    } else if (dynamic_cast<const MoveFeature*>(&feature) != nullptr) {
+        startMove(feature.id());
+    } else if (dynamic_cast<const MirrorFeature*>(&feature) != nullptr) {
+        startMirror(feature.id());
+    } else if (dynamic_cast<const PressPullFeature*>(&feature) != nullptr) {
+        startPressPull(feature.id());
     } else {
         statusBar()->showMessage(tr("%1 features cannot be edited yet").arg(QString::fromStdString(feature.typeName())),
                                  4000);
@@ -1996,6 +2299,48 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
         if (pick && pick->layer == "body" && pick->point) {
             dressUpClick(*pick->point);
         }
+        return;
+    }
+    if (m_command == Command::Mirror && pick) {
+        // An origin or construction plane sets the mirror plane; so does a flat face while
+        // the panel is set to pick the plane.
+        const bool pickingPlane = m_panelChoices[0]->currentIndex() == 1;
+        std::optional<kernel::Plane> plane;
+        std::string name;
+        if (pick->layer == "planes" && pick->tag >= 0 && pick->tag < 3) {
+            const kernel::Plane planes[] = {kernel::Plane::xy(), kernel::Plane::xz(), kernel::Plane::yz()};
+            const char* names[] = {"XY", "XZ", "YZ"};
+            plane = planes[pick->tag];
+            name = names[pick->tag];
+        } else if (pick->layer == "construction" && pick->tag >= 0 &&
+                   pick->tag < static_cast<int>(m_constructionIds.size())) {
+            if (const auto* f = dynamic_cast<const ConstructionPlaneFeature*>(
+                    m_document.timeline().find(m_constructionIds[static_cast<std::size_t>(pick->tag)]))) {
+                plane = f->plane();
+                name = f->name();
+            }
+        } else if (pickingPlane && pick->layer == "body" && !pick->face.isNull()) {
+            plane = kernel::planeOfFace(pick->face);
+            name = "Face";
+            if (!plane) {
+                statusBar()->showMessage(tr("That face is not flat"), 4000);
+                return;
+            }
+        }
+        if (plane) {
+            m_mirrorParams.plane = *plane;
+            m_mirrorParams.planeName = name;
+            m_panelLabels[0]->setText(QString::fromStdString(name));
+            updateCommandPreview();
+            return;
+        }
+    }
+    if ((m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull) && pick &&
+        pick->layer == "body" && pick->point) {
+        bodyCommandClick(*pick->point);
+        return;
+    }
+    if (pickingBody()) {
         return;
     }
     if (m_command == Command::Plane) {
@@ -2160,7 +2505,7 @@ void MainWindow::refreshSketchDisplay() {
             }
             curves.push_back(item);
         }
-        if (m_sketchEditor != nullptr || m_command == Command::DressUp) {
+        if (m_sketchEditor != nullptr || pickingBody()) {
             continue;
         }
         const bool fromThisSketch = m_extrudeParams.sketchId == sketch->id();
@@ -2190,7 +2535,7 @@ void MainWindow::refreshSketchDisplay() {
     // Construction planes: translucent orange, like Fusion's; clickable while choosing a plane.
     std::vector<viewer::DisplayItem> planes;
     m_constructionIds.clear();
-    const bool choosing = m_pickingPlane || m_command == Command::Plane;
+    const bool choosing = m_pickingPlane || m_command == Command::Plane || m_command == Command::Mirror;
     const double size = std::max(20.0, kernel::boundingSize(m_document.body()) * 0.45);
     for (std::size_t i = 0; i < timeline.marker() && i < timeline.size(); ++i) {
         const auto* plane = dynamic_cast<const ConstructionPlaneFeature*>(&timeline.at(i));
@@ -2245,6 +2590,15 @@ void MainWindow::refreshPanels() {
         }
         if (type == "Circular Pattern") {
             return icon("circPattern");
+        }
+        if (type == "Move" || type == "Copy") {
+            return icon("move");
+        }
+        if (type == "Mirror") {
+            return icon("mirrorBody");
+        }
+        if (type == "Press Pull") {
+            return icon("pressPull");
         }
         return icon("import");
     };

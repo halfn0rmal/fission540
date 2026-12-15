@@ -48,6 +48,17 @@ struct HoleSpec {
 };
 Shape holeTool(Point3 top, Vec3 direction, const HoleSpec& spec);
 
+// The solids of a shape, in order, and the index of the one nearest `p` (within `tolerance`).
+std::vector<Shape> solidsOf(const Shape& shape);
+std::optional<int> solidAt(const Shape& body, Point3 p, double tolerance);
+// The middle of a shape's bounding box.
+Point3 boxCentre(const Shape& shape);
+// A reflected copy, across the plane through `origin` with `normal`.
+Shape mirrored(const Shape& shape, Point3 origin, Vec3 normal);
+// Moves faces of the body along their normals by `distance` (outwards when positive),
+// growing or shrinking the neighbouring faces to meet them: Fusion's Press Pull / Offset Face.
+Shape offsetFaces(const Shape& body, const std::vector<Shape>& faces, double distance);
+
 // Fuses solids into one shape (a compound of the pieces if they do not touch).
 Shape fuseAll(const std::vector<Shape>& shapes);
 

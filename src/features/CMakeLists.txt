@@ -9,6 +9,7 @@ add_library(fission_features
     src/ConstructionPlaneFeature.cpp
     src/HoleFeature.cpp
     src/PatternFeature.cpp
+    src/BodyFeatures.cpp
 )
 add_library(Fission::features ALIAS fission_features)
 target_include_directories(fission_features PUBLIC include)

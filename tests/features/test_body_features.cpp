@@ -1,0 +1,172 @@
+#include "fission/core/Document.h"
+#include "fission/features/BodyFeatures.h"
+#include "fission/features/BoxFeature.h"
+#include "fission/io/DesignFile.h"
+#include "fission/kernel/Booleans.h"
+#include "fission/kernel/Compound.h"
+#include "fission/kernel/Modify.h"
+#include "fission/kernel/Primitives.h"
+#include "fission/kernel/Properties.h"
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include <cmath>
+#include <memory>
+#include <numbers>
+
+using namespace fission;
+using Catch::Matchers::WithinAbs;
+using Catch::Matchers::WithinRel;
+using features::MirrorFeature;
+using features::MoveFeature;
+using features::PressPullFeature;
+
+namespace {
+
+// A 20 x 10 x 5 box at the origin.
+kernel::Shape box() { return kernel::makeBox(20.0, 10.0, 5.0); }
+
+} // namespace
+
+TEST_CASE("Move translates and turns the picked body", "[body]") {
+    MoveFeature::Params p;
+    p.bodies = {{10.0, 5.0, 5.0}};
+    p.dx = 30.0;
+    p.axis = MoveFeature::Axis::Z;
+    p.angle = 90.0;
+    const kernel::Shape out = MoveFeature::apply(box(), p);
+    CHECK_THAT(kernel::volume(out), WithinRel(1000.0, 1e-9));
+    const kernel::Point3 c = kernel::boxCentre(out);
+    CHECK_THAT(c.x, WithinAbs(40.0, 1e-6));
+    CHECK_THAT(c.y, WithinAbs(5.0, 1e-6));
+    // Turned a quarter: the box is now 10 wide in X.
+    CHECK(kernel::solidAt(out, {35.0, 5.0, 2.5}, 1e-6).has_value());
+    CHECK_FALSE(kernel::solidAt(out, {31.0, 5.0, 2.5}, 1e-6).has_value());
+}
+
+TEST_CASE("Copy keeps the original body", "[body]") {
+    MoveFeature::Params p;
+    p.bodies = {{0.0, 0.0, 0.0}};
+    p.dz = 20.0;
+    p.copy = true;
+    const kernel::Shape out = MoveFeature::apply(box(), p);
+    CHECK(kernel::solidCount(out) == 2);
+    CHECK_THAT(kernel::volume(out), WithinRel(2000.0, 1e-9));
+}
+
+TEST_CASE("Move only moves the picked one of several bodies", "[body]") {
+    const kernel::Shape two = kernel::makeCompound({box(), kernel::translated(box(), {0.0, 0.0, 50.0})});
+    MoveFeature::Params p;
+    p.bodies = {{10.0, 5.0, 55.0}};
+    p.dx = 100.0;
+    const kernel::Shape out = MoveFeature::apply(two, p);
+    CHECK(kernel::solidCount(out) == 2);
+    CHECK(kernel::solidAt(out, {10.0, 5.0, 2.5}, 1e-6).has_value());
+    CHECK(kernel::solidAt(out, {110.0, 5.0, 52.5}, 1e-6).has_value());
+}
+
+TEST_CASE("A missing body reference is an error", "[body]") {
+    MoveFeature::Params p;
+    p.bodies = {{500.0, 0.0, 0.0}};
+    CHECK_THROWS(MoveFeature::apply(box(), p));
+    p.bodies.clear();
+    CHECK_THROWS(MoveFeature::apply(box(), p));
+}
+
+TEST_CASE("Mirror joins a reflected copy across a plane", "[body]") {
+    MirrorFeature::Params p;
+    p.bodies = {{10.0, 5.0, 5.0}};
+    p.plane = kernel::Plane::yz(); // the box touches it, so the halves join
+    const kernel::Shape joined = MirrorFeature::apply(box(), p);
+    CHECK(kernel::solidCount(joined) == 1);
+    CHECK_THAT(kernel::volume(joined), WithinRel(2000.0, 1e-9));
+
+    p.join = false;
+    p.plane = kernel::Plane::xy();
+    p.plane.origin = {0.0, 0.0, 10.0};
+    const kernel::Shape apart = MirrorFeature::apply(box(), p);
+    CHECK(kernel::solidCount(apart) == 2);
+    CHECK(kernel::solidAt(apart, {10.0, 5.0, 17.5}, 1e-6).has_value());
+}
+
+TEST_CASE("Press Pull moves a flat face out and in", "[body]") {
+    PressPullFeature::Params p;
+    p.faces = {{10.0, 5.0, 5.0}}; // the top
+    p.distance = 3.0;
+    CHECK_THAT(kernel::volume(PressPullFeature::apply(box(), p)), WithinRel(20.0 * 10.0 * 8.0, 1e-6));
+    p.distance = -2.0;
+    const kernel::Shape lower = PressPullFeature::apply(box(), p);
+    CHECK_THAT(kernel::volume(lower), WithinRel(20.0 * 10.0 * 3.0, 1e-6));
+    CHECK(kernel::isValid(lower));
+}
+
+TEST_CASE("Press Pull widens a hole", "[body]") {
+    const kernel::Shape drilled = kernel::cut(box(), kernel::holeTool({10.0, 5.0, 5.0}, {0.0, 0.0, -1.0}, {4.0, 5.0, 0.0}));
+    const double before = kernel::volume(drilled);
+    CHECK_THAT(before, WithinRel(1000.0 - std::numbers::pi * 4.0 * 5.0, 1e-4));
+    PressPullFeature::Params p;
+    p.faces = {{12.0, 5.0, 2.5}}; // on the hole's wall
+    p.distance = -1.0;            // into the material: the hole grows
+    const kernel::Shape wider = PressPullFeature::apply(drilled, p);
+    CHECK_THAT(kernel::volume(wider), WithinRel(1000.0 - std::numbers::pi * 9.0 * 5.0, 1e-4));
+}
+
+TEST_CASE("Body features survive a save/load round trip", "[body][io]") {
+    core::Document doc;
+    features::BoxFeature::Params b;
+    b.dx = 20;
+    b.dy = 10;
+    b.dz = 5;
+    doc.timeline().insert(std::make_unique<features::BoxFeature>(doc.nextFeatureId(), "Box1", b));
+    PressPullFeature::Params pp;
+    pp.faces = {{10.0, 5.0, 5.0}};
+    pp.distance = 1.0;
+    doc.timeline().insert(std::make_unique<PressPullFeature>(doc.nextFeatureId(), "PressPull1", pp));
+    MirrorFeature::Params mi;
+    mi.bodies = {{10.0, 5.0, 0.0}};
+    mi.join = false;
+    mi.planeName = "XZ";
+    mi.plane = kernel::Plane::xz();
+    doc.timeline().insert(std::make_unique<MirrorFeature>(doc.nextFeatureId(), "Mirror1", mi));
+    MoveFeature::Params mv;
+    mv.bodies = {{10.0, -5.0, 0.0}};
+    mv.dz = 30.0;
+    mv.angle = 45.0;
+    mv.axis = MoveFeature::Axis::X;
+    mv.copy = true;
+    doc.timeline().insert(std::make_unique<MoveFeature>(doc.nextFeatureId(), "Copy1", mv));
+    doc.recompute();
+    for (std::size_t i = 0; i < doc.timeline().size(); ++i) {
+        INFO(doc.timeline().at(i).name() << ": " << doc.timeline().at(i).errorMessage());
+        REQUIRE(doc.timeline().at(i).state() == core::FeatureState::Ok);
+    }
+    CHECK(kernel::solidCount(doc.body()) == 3);
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(3.0 * 20.0 * 10.0 * 6.0, 1e-6));
+
+    const std::string text = io::designToJson(doc);
+    core::Document loaded;
+    io::designFromJson(text, loaded);
+    loaded.recompute();
+    CHECK(io::designToJson(loaded) == text);
+    CHECK_THAT(kernel::volume(loaded.body()), WithinRel(kernel::volume(doc.body()), 1e-12));
+}
+
+TEST_CASE("Press Pull keeps the rounds along a pulled face", "[body]") {
+    // The top edge at x = 0 is rounded: pulling the top up 3 keeps the round (as Fusion
+    // does), the end face growing beneath it.
+    const kernel::Shape plain = box();
+    const kernel::Shape rounded = kernel::fillet(plain, {*kernel::findEdge(plain, {0.0, 5.0, 5.0}, 1e-6)}, 2.0);
+    const double roundLoss = (4.0 - std::numbers::pi) * 10.0;
+    PressPullFeature::Params p;
+    p.faces = {{10.0, 5.0, 5.0}};
+    p.distance = 3.0;
+    const kernel::Shape up = PressPullFeature::apply(rounded, p);
+    CHECK_THAT(kernel::volume(up), WithinRel(20.0 * 10.0 * 8.0 - roundLoss, 1e-6));
+    CHECK(kernel::faceCount(up) == 7);
+    CHECK(kernel::isValid(up));
+    p.distance = -2.0;
+    const kernel::Shape down = PressPullFeature::apply(rounded, p);
+    CHECK_THAT(kernel::volume(down), WithinRel(20.0 * 10.0 * 3.0 - roundLoss, 1e-6));
+    CHECK(kernel::isValid(down));
+}
