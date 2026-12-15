@@ -5,6 +5,9 @@
 #include "fission/kernel/occt/Native.h"
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepOffsetAPI_MakePipe.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
@@ -560,6 +563,67 @@ Shape offsetFaces(const Shape& body, const std::vector<Shape>& faces, double dis
         });
     } catch (const Standard_Failure&) {
         throw KernelError("The faces could not be moved that far");
+    }
+}
+
+namespace {
+
+TopoDS_Wire outerLoop(const Shape& face) {
+    const TopoDS_Shape s = occt::native(face);
+    if (s.ShapeType() != TopAbs_FACE) {
+        throw KernelError("A loft section is not a profile");
+    }
+    return BRepTools::OuterWire(TopoDS::Face(s));
+}
+
+} // namespace
+
+Shape loft(const std::vector<Shape>& faces, bool ruled) {
+    if (faces.size() < 2) {
+        throw KernelError("A loft needs at least two profiles");
+    }
+    try {
+        BRepOffsetAPI_ThruSections make(true, ruled, 1e-6);
+        make.CheckCompatibility(true); // line up the sections' seams
+        for (const Shape& f : faces) {
+            make.AddWire(outerLoop(f));
+        }
+        make.Build();
+        if (!make.IsDone()) {
+            throw KernelError("The loft could not be made");
+        }
+        return occt::wrap(make.Shape());
+    } catch (const Standard_Failure& e) {
+        throw KernelError(std::string("The loft could not be made: ") + e.GetMessageString());
+    }
+}
+
+Shape sweep(const Shape& profile, const std::vector<Shape>& pathEdges) {
+    if (pathEdges.empty()) {
+        throw KernelError("Pick a path to sweep along");
+    }
+    try {
+        BRepBuilderAPI_MakeWire wire;
+        for (const Shape& e : pathEdges) {
+            wire.Add(TopoDS::Edge(occt::native(e)));
+            if (!wire.IsDone()) {
+                throw KernelError("The path's curves do not join up end to end");
+            }
+        }
+        BRepOffsetAPI_MakePipe make(wire.Wire(), occt::native(profile), GeomFill_IsCorrectedFrenet);
+        make.Build();
+        if (!make.IsDone()) {
+            throw KernelError("The sweep could not be made");
+        }
+        TopoDS_Shape out = make.Shape();
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(out, props);
+        if (std::abs(props.Mass()) < 1e-9) {
+            throw KernelError("The sweep has no volume; is the profile across the path?");
+        }
+        return occt::wrap(out);
+    } catch (const Standard_Failure& e) {
+        throw KernelError(std::string("The sweep could not be made: ") + e.GetMessageString());
     }
 }
 

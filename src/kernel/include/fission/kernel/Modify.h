@@ -59,6 +59,13 @@ Shape mirrored(const Shape& shape, Point3 origin, Vec3 normal);
 // growing or shrinking the neighbouring faces to meet them: Fusion's Press Pull / Offset Face.
 Shape offsetFaces(const Shape& body, const std::vector<Shape>& faces, double distance);
 
+// A solid through the outer loops of flat faces, in order (Fusion's Loft); `ruled` joins
+// them with straight sections instead of a smooth skin.
+Shape loft(const std::vector<Shape>& faces, bool ruled);
+// A flat face swept along a connected chain of edges (Fusion's Sweep). The profile is
+// carried along the path as it turns.
+Shape sweep(const Shape& profile, const std::vector<Shape>& pathEdges);
+
 // Fuses solids into one shape (a compound of the pieces if they do not touch).
 Shape fuseAll(const std::vector<Shape>& shapes);
 

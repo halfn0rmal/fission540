@@ -7,6 +7,7 @@
 #include "fission/features/HoleFeature.h"
 #include "fission/features/PatternFeature.h"
 #include "fission/features/BodyFeatures.h"
+#include "fission/features/SweepLoftFeatures.h"
 #include "fission/features/ExtrudeFeature.h"
 #include "fission/features/RevolveFeature.h"
 #include "fission/features/ImportedBodyFeature.h"
@@ -600,6 +601,60 @@ std::vector<kernel::Point3> readPoints(const Json& j) {
     return out;
 }
 
+Json profileRefJson(const features::SketchProfileRef& r) {
+    Json j = Json::object();
+    j["sketch"] = r.sketchId;
+    j["at"] = vec2({r.u, r.v});
+    return j;
+}
+
+features::SketchProfileRef readProfileRef(const Json& j) {
+    const sketch::Vec2 at = readVec2(j.at("at"));
+    return {j.at("sketch").string(), at.x, at.y};
+}
+
+Json writeLoft(const features::LoftFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    Json sections = Json::array();
+    for (const auto& r : p.sections) {
+        sections.push(profileRefJson(r));
+    }
+    j["sections"] = sections;
+    j["ruled"] = p.ruled;
+    j["operation"] = kOperations.name(p.operation);
+    return j;
+}
+
+std::unique_ptr<core::Feature> readLoft(const std::string& id, const std::string& name, const Json& j) {
+    features::LoftFeature::Params p;
+    for (const Json& r : j.at("sections").items()) {
+        p.sections.push_back(readProfileRef(r));
+    }
+    p.ruled = j.boolean("ruled", false);
+    p.operation = kOperations.value(j.at("operation").string());
+    return std::make_unique<features::LoftFeature>(id, name, p);
+}
+
+Json writeSweep(const features::SweepFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["profile"] = profileRefJson(p.profile);
+    j["pathSketch"] = p.pathSketchId;
+    j["pathCurve"] = p.pathCurve;
+    j["operation"] = kOperations.name(p.operation);
+    return j;
+}
+
+std::unique_ptr<core::Feature> readSweep(const std::string& id, const std::string& name, const Json& j) {
+    features::SweepFeature::Params p;
+    p.profile = readProfileRef(j.at("profile"));
+    p.pathSketchId = j.at("pathSketch").string();
+    p.pathCurve = j.at("pathCurve").integer();
+    p.operation = kOperations.value(j.at("operation").string());
+    return std::make_unique<features::SweepFeature>(id, name, p);
+}
+
 constexpr Names<features::MoveFeature::Axis, 3> kMoveAxes{{{
     {features::MoveFeature::Axis::X, "x"},
     {features::MoveFeature::Axis::Y, "y"},
@@ -724,6 +779,12 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* pt = dynamic_cast<const features::PatternFeature*>(&f)) {
             fj["type"] = "pattern";
             fj["pattern"] = writePattern(*pt);
+        } else if (const auto* lo = dynamic_cast<const features::LoftFeature*>(&f)) {
+            fj["type"] = "loft";
+            fj["loft"] = writeLoft(*lo);
+        } else if (const auto* sw = dynamic_cast<const features::SweepFeature*>(&f)) {
+            fj["type"] = "sweep";
+            fj["sweep"] = writeSweep(*sw);
         } else if (const auto* mv = dynamic_cast<const features::MoveFeature*>(&f)) {
             fj["type"] = "move";
             fj["move"] = writeMove(*mv);
@@ -809,6 +870,10 @@ void designFromJson(const std::string& text, core::Document& document) {
                 f = readHole(id, name, fj.at("hole"));
             } else if (type == "pattern") {
                 f = readPattern(id, name, fj.at("pattern"));
+            } else if (type == "loft") {
+                f = readLoft(id, name, fj.at("loft"));
+            } else if (type == "sweep") {
+                f = readSweep(id, name, fj.at("sweep"));
             } else if (type == "move") {
                 f = readMove(id, name, fj.at("move"));
             } else if (type == "mirror") {

@@ -646,6 +646,50 @@ int main(int argc, char* argv[]) {
         QTest::qWait(300);
         ok = ok && w.document().parameters().list().size() == 1;
     }
+    // Loft from a 20 mm square on XY to a 10 mm circle on the offset plane (z = 25), on the
+    // camera side of the origin planes so the offset plane is what a click there finds.
+    {
+        trigger("Home");
+        trigger("XY plane (top)");
+        QTest::qWait(300);
+        trigger("Center Rectangle");
+        click(at(60, -60));
+        hover(window->viewport(), at(70, -50));
+        typeValues({"20", "20"});
+        clickFinish();
+        QTest::qWait(300);
+        trigger("Home");
+        trigger("Create Sketch");
+        QTest::qWait(300);
+        click(at(60, -60, 25));
+        QTest::qWait(400);
+        trigger("Circle");
+        click(at(60, -60, 25));
+        hover(window->viewport(), at(64, -60, 25));
+        typeValues({"10"});
+        clickFinish();
+        QTest::qWait(300);
+        const double before = kernel::volume(w.document().body());
+        trigger("Home");
+        trigger("&Loft");
+        QTest::qWait(300);
+        QDialog* loftPanel = panelTitled("Loft");
+        click(at(60, -60, 0));
+        QTest::qWait(200);
+        click(at(60, -60, 25));
+        QTest::qWait(400);
+        screenshot("9i-loft");
+        accept(loftPanel);
+        const auto& tl2 = w.document().timeline();
+        const auto& last = tl2.at(tl2.size() - 1);
+        const double after = kernel::volume(w.document().body());
+        // Between the frustum through the inscribed and circumscribed squares of the circle.
+        std::printf("loft: %s %s, added %.3f\n", last.typeName().c_str(),
+                    last.state() == core::FeatureState::Ok ? "ok" : last.errorMessage().c_str(), after - before);
+        ok = ok && last.typeName() == "Loft" && last.state() == core::FeatureState::Ok && after - before > 4000.0 &&
+             after - before < 6200.0;
+    }
+
     // Navigation bar: Look At a face, then the visual styles.
     {
         trigger("Home");
@@ -674,7 +718,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 15;
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 18;
     screenshot("8-reopened");
     QFile::remove(file);
 

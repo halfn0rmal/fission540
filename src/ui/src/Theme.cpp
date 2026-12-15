@@ -477,6 +477,34 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["sweep"] = [](QPainter& p) {
+            // A tube following a curved path from a profile circle.
+            QPainterPath path;
+            path.moveTo(7, 26);
+            path.cubicTo(7, 12, 14, 7, 27, 7);
+            p.setPen(pen(kFaceDark, 7.0));
+            p.drawPath(path);
+            p.setPen(pen(kFace, 4.5));
+            p.drawPath(path);
+            p.setPen(pen(kOrange, 1.0, Qt::DashLine));
+            p.drawPath(path);
+            p.setPen(pen(kBlue, 1.6));
+            p.setBrush(kLightBlue);
+            p.drawEllipse(QPointF(7, 26), 4.5, 2.2);
+            p.setBrush(Qt::NoBrush);
+        };
+        d["loft"] = [](QPainter& p) {
+            // A square below blending into a smaller one above.
+            p.setPen(pen(kInk, 1.2));
+            p.setBrush(kFace);
+            p.drawPolygon(QPolygonF{{5, 26}, {27, 26}, {21, 8}, {11, 8}});
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.6));
+            p.setBrush(kLightBlue);
+            p.drawPolygon(QPolygonF{{5, 26}, {16, 29}, {27, 26}, {16, 23}});
+            p.drawPolygon(QPolygonF{{11, 8}, {16, 9.5}, {21, 8}, {16, 6.5}});
+            p.setBrush(Qt::NoBrush);
+        };
         d["orbit"] = [](QPainter& p) {
             // A globe with an arrow round it.
             p.setPen(pen(kInk, 1.4));

@@ -53,6 +53,8 @@ using features::ConstructionPlaneFeature;
 using features::MirrorFeature;
 using features::MoveFeature;
 using features::PressPullFeature;
+using features::LoftFeature;
+using features::SweepFeature;
 using features::DressUpFeature;
 using features::HoleFeature;
 using features::PatternFeature;
@@ -402,6 +404,15 @@ void MainWindow::createActions() {
     connect(revolve, &QAction::triggered, this, [this] { startRevolve(); });
     m_modelActions.push_back(revolve);
 
+    QAction* sweep = createMenu->addAction(icon("sweep"), tr("S&weep"));
+    sweep->setToolTip(tr("Carry a profile along a path of sketch curves"));
+    connect(sweep, &QAction::triggered, this, [this] { startSweep(); });
+    QAction* loft = createMenu->addAction(icon("loft"), tr("&Loft"));
+    loft->setToolTip(tr("A solid through two or more profiles"));
+    connect(loft, &QAction::triggered, this, [this] { startLoft(); });
+    m_modelActions.push_back(sweep);
+    m_modelActions.push_back(loft);
+
     QAction* hole = createMenu->addAction(icon("hole"), tr("&Hole"));
     hole->setShortcut(QKeySequence(Qt::Key_H));
     hole->setToolTip(tr("Holes at the points of a sketch (H)"));
@@ -474,7 +485,7 @@ void MainWindow::createActions() {
     m_mirrorAction = mirror;
     m_pressPullAction = pressPull;
     for (QAction* a : {sketchButton, extrude, revolve, box, fillet, chamfer, shell, hole, rectPattern, circPattern,
-                       offsetPlane, pressPull, move, mirror}) {
+                       offsetPlane, pressPull, move, mirror, sweep, loft}) {
         connect(a, &QAction::triggered, this, [this, a] { m_lastModelCommand = a; });
     }
 
@@ -490,9 +501,9 @@ void MainWindow::createActions() {
 
     // The SOLID ribbon.
     Ribbon ribbon(toolbar, {tr("SOLID")}, 0);
-    ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, hole, rectPattern, mirror},
-                 {sketchMenu->menuAction(), nullptr, extrude, revolve, nullptr, hole, nullptr, rectPattern, circPattern,
-                  mirror, nullptr, box});
+    ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, sweep, loft, hole, rectPattern, mirror},
+                 {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, nullptr, hole, nullptr, rectPattern,
+                  circPattern, mirror, nullptr, box});
     ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, move, parameters},
                  {pressPull, fillet, chamfer, nullptr, shell, nullptr, move, nullptr, parameters});
     ribbon.group(tr("CONSTRUCT"), {offsetPlane}, {offsetPlane});
@@ -1560,6 +1571,15 @@ void MainWindow::readCommandPanel() {
         m_pressParams.distance = m_panelSize->value();
         return;
     }
+    if (m_command == Command::Loft) {
+        m_loftParams.ruled = m_panelChoices[0]->currentIndex() == 1;
+        m_loftParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
+        return;
+    }
+    if (m_command == Command::Sweep) {
+        m_sweepParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
+        return;
+    }
     if (m_command == Command::Pattern) {
         PatternFeature::Params& p = m_patternParams;
         const int source = m_panelChoices[0]->currentIndex();
@@ -1650,6 +1670,56 @@ void MainWindow::updateCommandPreview() {
         } catch (const std::exception& e) {
             m_viewport->setBody(m_commandInput);
             m_panel->setMessage(QString::fromUtf8(e.what()));
+        }
+        return;
+    }
+    if (m_command == Command::Loft || m_command == Command::Sweep) {
+        const auto find = [this](const std::string& id) {
+            const TimelineContext context(m_document.timeline());
+            return dynamic_cast<const SketchFeature*>(context.earlier(id));
+        };
+        features::BodyOperation op = features::BodyOperation::Join;
+        std::vector<viewer::DisplayItem> path;
+        if (m_command == Command::Loft) {
+            const auto n = static_cast<int>(m_loftParams.sections.size());
+            m_panelSelection->setText(n == 0 ? tr("Click profiles in order") : tr("%n in order", nullptr, n));
+            op = m_loftParams.operation;
+        } else {
+            m_panelSelection->setText(m_sweepParams.profile.sketchId.empty() ? tr("Click a profile") : tr("1 selected"));
+            const SketchFeature* pathSketch = find(m_sweepParams.pathSketchId);
+            m_panelLabels[0]->setText(pathSketch == nullptr ? tr("Click a sketch curve") : tr("Selected"));
+            if (pathSketch != nullptr) {
+                try {
+                    for (const kernel::Shape& e : SweepFeature::pathEdges(*pathSketch, m_sweepParams.pathCurve)) {
+                        viewer::DisplayItem item;
+                        item.shape = e;
+                        item.style.color = kPickHighlight;
+                        item.style.lineWidth = 3.0;
+                        path.push_back(item);
+                    }
+                } catch (const std::exception&) {
+                }
+            }
+            op = m_sweepParams.operation;
+        }
+        m_viewport->setLayer("picked", path);
+        refreshSketchDisplay();
+        try {
+            viewer::DisplayItem item;
+            item.shape = m_command == Command::Loft ? LoftFeature::buildTool(m_loftParams, find)
+                                                    : SweepFeature::buildTool(m_sweepParams, find);
+            item.style.shaded = true;
+            item.style.transparency = 0.45;
+            item.style.onTop = false;
+            item.style.color = op == features::BodyOperation::Cut ? QColor(220, 60, 60) : QColor(60, 140, 230);
+            m_viewport->setLayer("preview", {item});
+            m_panel->setMessage({});
+        } catch (const std::exception& e) {
+            m_viewport->clearLayer("preview");
+            const bool started = m_command == Command::Loft ? m_loftParams.sections.size() >= 2
+                                                            : !m_sweepParams.profile.sketchId.empty() &&
+                                                                  !m_sweepParams.pathSketchId.empty();
+            m_panel->setMessage(started ? QString::fromUtf8(e.what()) : QString());
         }
         return;
     }
@@ -1841,6 +1911,14 @@ void MainWindow::finishCommand(bool accepted) {
     case Command::PressPull:
         problem = m_pressParams.faces.empty() ? tr("Press Pull cancelled: no faces were selected") : QString();
         break;
+    case Command::Loft:
+        problem = m_loftParams.sections.size() < 2 ? tr("Loft cancelled: it needs two or more profiles") : QString();
+        break;
+    case Command::Sweep:
+        problem = m_sweepParams.profile.sketchId.empty() || m_sweepParams.pathSketchId.empty()
+                      ? tr("Sweep cancelled: it needs a profile and a path")
+                      : QString();
+        break;
     default:
         break;
     }
@@ -1884,6 +1962,22 @@ void MainWindow::finishCommand(bool accepted) {
         case Command::PressPull:
             timeline.insert(std::make_unique<PressPullFeature>(id, uniqueName("PressPull"), m_pressParams));
             break;
+        case Command::Loft:
+            timeline.insert(std::make_unique<LoftFeature>(id, uniqueName("Loft"), m_loftParams));
+            for (const auto& section : m_loftParams.sections) {
+                if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(section.sketchId))) {
+                    sketch->setVisible(false);
+                }
+            }
+            break;
+        case Command::Sweep:
+            timeline.insert(std::make_unique<SweepFeature>(id, uniqueName("Sweep"), m_sweepParams));
+            for (const std::string& sid : {m_sweepParams.profile.sketchId, m_sweepParams.pathSketchId}) {
+                if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(sid))) {
+                    sketch->setVisible(false);
+                }
+            }
+            break;
         case Command::None:
             break;
         }
@@ -1906,6 +2000,10 @@ void MainWindow::finishCommand(bool accepted) {
                 mi->setParams(m_mirrorParams);
             } else if (auto* pp = dynamic_cast<PressPullFeature*>(f)) {
                 pp->setParams(m_pressParams);
+            } else if (auto* lo = dynamic_cast<LoftFeature*>(f)) {
+                lo->setParams(m_loftParams);
+            } else if (auto* sw = dynamic_cast<SweepFeature*>(f)) {
+                sw->setParams(m_sweepParams);
             }
         }
         timeline.setMarker(m_markerBeforeEdit);
@@ -2217,6 +2315,54 @@ void MainWindow::startPressPull(const std::string& editFeatureId) {
     statusBar()->showMessage(tr("Press Pull: click faces, then type how far to move them (negative pushes in)"));
 }
 
+void MainWindow::startLoft(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<LoftFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_loftParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_loftParams = {};
+    }
+    m_command = Command::Loft;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Loft"));
+    m_panelSelection = m_panel->addSelection(tr("Profiles"));
+    m_panelChoices = {m_panel->addChoice(tr("Sections"), {tr("Smooth"), tr("Ruled")}, m_loftParams.ruled ? 1 : 0)};
+    m_panelOperation = m_panel->addChoice(tr("Operation"), {tr("Join"), tr("Cut"), tr("Intersect"), tr("New body")},
+                                          static_cast<int>(m_loftParams.operation));
+    openCommandPanel();
+    statusBar()->showMessage(tr("Loft: click the profiles in order (sketch them on offset planes)"));
+}
+
+void MainWindow::startSweep(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<SweepFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_sweepParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_sweepParams = {};
+    }
+    m_command = Command::Sweep;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Sweep"));
+    m_panelSelection = m_panel->addSelection(tr("Profile"));
+    m_panelLabels = {m_panel->addSelection(tr("Path"))};
+    m_panelOperation = m_panel->addChoice(tr("Operation"), {tr("Join"), tr("Cut"), tr("Intersect"), tr("New body")},
+                                          static_cast<int>(m_sweepParams.operation));
+    openCommandPanel();
+    statusBar()->showMessage(tr("Sweep: click a profile, then a curve of the path"));
+}
+
 void MainWindow::bodyCommandClick(const kernel::Point3& at) {
     const double reach = std::max(8.0 * m_viewport->pixelSize(), 1e-3);
     if (m_command == Command::PressPull) {
@@ -2312,6 +2458,10 @@ void MainWindow::editFeature(std::size_t index) {
         startMirror(feature.id());
     } else if (dynamic_cast<const PressPullFeature*>(&feature) != nullptr) {
         startPressPull(feature.id());
+    } else if (dynamic_cast<const LoftFeature*>(&feature) != nullptr) {
+        startLoft(feature.id());
+    } else if (dynamic_cast<const SweepFeature*>(&feature) != nullptr) {
+        startSweep(feature.id());
     } else {
         statusBar()->showMessage(tr("%1 features cannot be edited yet").arg(QString::fromStdString(feature.typeName())),
                                  4000);
@@ -2540,6 +2690,41 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
             return;
         }
     }
+    if ((m_command == Command::Loft || m_command == Command::Sweep) && pick) {
+        if (pick->layer == "profiles" && pick->tag >= 0 && pick->tag < static_cast<int>(m_profileTable.size())) {
+            const ProfileEntry& e = m_profileTable[static_cast<std::size_t>(pick->tag)];
+            const auto* sk = dynamic_cast<const SketchFeature*>(m_document.timeline().find(e.sketchId));
+            if (sk == nullptr) {
+                return;
+            }
+            const int index = kernel::findProfile(sk->plane(), sk->profiles(), e.u, e.v);
+            auto same = [&](const features::SketchProfileRef& r) {
+                return r.sketchId == e.sketchId && refersTo(*sk, {r.u, r.v}, index);
+            };
+            if (m_command == Command::Loft) {
+                auto& sections = m_loftParams.sections;
+                const auto before = sections.size();
+                std::erase_if(sections, same);
+                if (sections.size() == before) {
+                    sections.push_back({e.sketchId, e.u, e.v});
+                }
+            } else {
+                m_sweepParams.profile = same(m_sweepParams.profile) ? features::SketchProfileRef{}
+                                                                    : features::SketchProfileRef{e.sketchId, e.u, e.v};
+            }
+            updateCommandPreview();
+            return;
+        }
+        if (m_command == Command::Sweep && pick->layer == "sketches" && pick->tag >= 0 &&
+            pick->tag < static_cast<int>(m_curveTable.size())) {
+            const CurveEntry& c = m_curveTable[static_cast<std::size_t>(pick->tag)];
+            m_sweepParams.pathSketchId = c.sketchId;
+            m_sweepParams.pathCurve = c.geometry;
+            updateCommandPreview();
+            return;
+        }
+        return;
+    }
     if (!pick || pick->layer != "profiles" || pick->tag < 0 ||
         pick->tag >= static_cast<int>(m_profileTable.size())) {
         return;
@@ -2730,6 +2915,7 @@ void MainWindow::refreshSketchDisplay() {
     std::vector<viewer::DisplayItem> curves;
     std::vector<viewer::DisplayItem> profiles;
     m_profileTable.clear();
+    m_curveTable.clear();
     const auto& timeline = m_document.timeline();
     for (std::size_t i = 0; i < timeline.marker() && i < timeline.size(); ++i) {
         const auto* sketch = dynamic_cast<const SketchFeature*>(&timeline.at(i));
@@ -2747,6 +2933,12 @@ void MainWindow::refreshSketchDisplay() {
             if (axisSource && g.type == sketch::GeomType::Line) {
                 item.style.pickable = true;
                 item.style.tag = static_cast<int>(gi);
+            }
+            if (m_command == Command::Sweep) {
+                // Any curve can be (part of) the path.
+                item.style.pickable = true;
+                item.style.tag = static_cast<int>(m_curveTable.size());
+                m_curveTable.push_back({sketch->id(), static_cast<int>(gi)});
             }
             item.shape = kernel::makeEdge(sketch->plane(), SketchFeature::toPlanarCurve(g));
             item.style.color = g.construction ? kConstructionCurve : g.external ? QColor(150, 60, 150) : kSketchCurve;
@@ -2770,6 +2962,14 @@ void MainWindow::refreshSketchDisplay() {
                 for (const auto& ref : m_extrudeParams.profiles) {
                     selected = selected || refersTo(*sketch, ref, static_cast<int>(k));
                 }
+            }
+            auto chosen = [&](const features::SketchProfileRef& r) {
+                return r.sketchId == sketch->id() && refersTo(*sketch, {r.u, r.v}, static_cast<int>(k));
+            };
+            if (m_command == Command::Loft) {
+                selected = std::any_of(m_loftParams.sections.begin(), m_loftParams.sections.end(), chosen);
+            } else if (m_command == Command::Sweep) {
+                selected = chosen(m_sweepParams.profile);
             }
             viewer::DisplayItem item;
             item.shape = p.face;
@@ -2854,6 +3054,12 @@ void MainWindow::refreshPanels() {
         }
         if (type == "Press Pull") {
             return icon("pressPull");
+        }
+        if (type == "Loft") {
+            return icon("loft");
+        }
+        if (type == "Sweep") {
+            return icon("sweep");
         }
         return icon("import");
     };

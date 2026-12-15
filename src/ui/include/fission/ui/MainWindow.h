@@ -6,6 +6,7 @@
 #include "fission/features/HoleFeature.h"
 #include "fission/features/PatternFeature.h"
 #include "fission/features/BodyFeatures.h"
+#include "fission/features/SweepLoftFeatures.h"
 #include "fission/features/ExtrudeFeature.h"
 #include "fission/features/RevolveFeature.h"
 #include "fission/kernel/Shape.h"
@@ -108,6 +109,8 @@ private:
     void startMove(const std::string& editFeatureId = {});
     void startMirror(const std::string& editFeatureId = {});
     void startPressPull(const std::string& editFeatureId = {});
+    void startLoft(const std::string& editFeatureId = {});
+    void startSweep(const std::string& editFeatureId = {});
     // Whether the running command picks bodies, edges or faces of the body (not profiles).
     [[nodiscard]] bool pickingBody() const;
     // Body commands: toggles the solid (or face, for Press Pull) under a click.
@@ -194,6 +197,8 @@ private:
         Move,
         Mirror,
         PressPull,
+        Loft,
+        Sweep,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -211,6 +216,14 @@ private:
     features::MoveFeature::Params m_moveParams;
     features::MirrorFeature::Params m_mirrorParams;
     features::PressPullFeature::Params m_pressParams;
+    features::LoftFeature::Params m_loftParams;
+    features::SweepFeature::Params m_sweepParams;
+    // Sweep: pickable sketch curves shown, indexed by display tag.
+    struct CurveEntry {
+        std::string sketchId;
+        int geometry = -1;
+    };
+    std::vector<CurveEntry> m_curveTable;
     // Further inputs of the open panel, in the order the command adds them.
     std::vector<QComboBox*> m_panelChoices;
     std::vector<QDoubleSpinBox*> m_panelLengths;

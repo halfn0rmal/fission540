@@ -324,7 +324,9 @@ std::vector<int> mirror(Sketch& s, const std::vector<int>& geometries, int mirro
 namespace fission::sketch {
 namespace {
 
-bool isChainCurve(const Geometry& g) { return g.type == GeomType::Line || g.type == GeomType::Arc; }
+bool isChainCurve(const Geometry& g) {
+    return g.type == GeomType::Line || g.type == GeomType::Arc || (g.type == GeomType::Spline && !g.closed);
+}
 
 // A chain element walked from `entry` to `exit` (forward: from the geometry's start).
 struct Step {
