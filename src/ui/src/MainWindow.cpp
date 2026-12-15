@@ -468,6 +468,11 @@ void MainWindow::createActions() {
     connect(draftAction, &QAction::triggered, this, [this] { startDraft(); });
     m_modelActions.push_back(draftAction);
     connect(draftAction, &QAction::triggered, this, [this, draftAction] { m_lastModelCommand = draftAction; });
+    QAction* appearance = modifyMenu->addAction(icon("appearance"), tr("Appea&rance..."));
+    appearance->setShortcut(QKeySequence(Qt::Key_A | Qt::SHIFT));
+    appearance->setToolTip(tr("Show bodies in a material (Shift+A)"));
+    connect(appearance, &QAction::triggered, this, &MainWindow::startAppearance);
+    m_modelActions.push_back(appearance);
     QAction* combine = modifyMenu->addAction(icon("combine"), tr("C&ombine"));
     combine->setToolTip(tr("Join, cut or intersect bodies"));
     connect(combine, &QAction::triggered, this, [this] { startCombine(); });
@@ -526,9 +531,9 @@ void MainWindow::createActions() {
     ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, sweep, loft, hole, rectPattern, mirror},
                  {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, nullptr, hole, nullptr, rectPattern,
                   circPattern, mirror, nullptr, box});
-    ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, combine, move, parameters},
+    ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, combine, move, appearance, parameters},
                  {pressPull, fillet, chamfer, nullptr, shell, draftAction, nullptr, combine, splitBody, scale, move,
-                  nullptr, parameters});
+                  nullptr, appearance, parameters});
     ribbon.group(tr("CONSTRUCT"), {offsetPlane}, {offsetPlane});
     ribbon.group(tr("INSERT"), {importAction}, {importAction});
     QAction* measure = new QAction(icon("measure"), tr("Measure"), this);
@@ -1355,6 +1360,32 @@ namespace {
 
 const QColor kPickHighlight(255, 115, 0);
 
+// The appearance library: a short list in the spirit of Fusion's.
+struct Material {
+    const char* name;
+    QColor color;
+    bool metal;
+};
+const Material kMaterials[] = {
+    {"Aluminum - Satin", QColor(196, 201, 208), true},  {"Steel - Satin", QColor(150, 155, 162), true},
+    {"Stainless Steel", QColor(182, 186, 192), true},   {"Brass - Polished", QColor(207, 172, 92), true},
+    {"Copper", QColor(194, 114, 74), true},             {"Gold", QColor(222, 182, 64), true},
+    {"Plastic - White", QColor(238, 238, 234), false},  {"Plastic - Black", QColor(42, 44, 48), false},
+    {"Plastic - Red", QColor(196, 46, 40), false},      {"Plastic - Blue", QColor(40, 92, 190), false},
+    {"Plastic - Green", QColor(52, 148, 72), false},    {"Plastic - Orange", QColor(236, 128, 38), false},
+    {"Plastic - Yellow", QColor(240, 198, 52), false},  {"Rubber - Black", QColor(56, 56, 60), false},
+    {"Wood - Oak", QColor(172, 124, 78), false},
+};
+
+const Material* findMaterial(const std::string& name) {
+    for (const Material& m : kMaterials) {
+        if (name == m.name) {
+            return &m;
+        }
+    }
+    return nullptr;
+}
+
 // What earlier features a preview may refer to: those before the marker that computed.
 class TimelineContext : public core::ComputeContext {
 public:
@@ -1646,6 +1677,9 @@ void MainWindow::readCommandPanel() {
         m_sectionParams.offset = m_panelSize->value();
         return;
     }
+    if (m_command == Command::Appearance) {
+        return;
+    }
     if (m_command == Command::Loft) {
         m_loftParams.ruled = m_panelChoices[0]->currentIndex() == 1;
         m_loftParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
@@ -1746,6 +1780,12 @@ void MainWindow::updateCommandPreview() {
             m_viewport->setBody(m_commandInput);
             m_panel->setMessage(QString::fromUtf8(e.what()));
         }
+        return;
+    }
+    if (m_command == Command::Appearance) {
+        m_panelSelection->setText(tr("Click bodies to apply"));
+        updateBodyLooks(m_commandInput, m_appearanceWork);
+        m_viewport->setBody(m_commandInput, true);
         return;
     }
     if (m_command == Command::Section) {
@@ -2045,6 +2085,16 @@ void MainWindow::finishCommand(bool accepted) {
         a->setEnabled(true);
     }
 
+    if (command == Command::Appearance) {
+        if (accepted) {
+            m_document.appearances() = m_appearanceWork;
+        }
+        m_appearanceWork.clear();
+        m_commandInput = {};
+        recompute();
+        recordHistory();
+        return;
+    }
     if (command == Command::Section) {
         if (accepted) {
             m_section = ConstructionPlaneFeature::offsetPlane(m_sectionParams.base, m_sectionParams.offset);
@@ -2152,7 +2202,8 @@ void MainWindow::finishCommand(bool accepted) {
         case Command::Measure:
             break; // measuring changes nothing
         case Command::Section:
-            break; // a view setting, handled below
+        case Command::Appearance:
+            break; // handled above
         case Command::Draft:
             timeline.insert(std::make_unique<DraftFeature>(id, uniqueName("Draft"), m_draftParams));
             break;
@@ -2387,7 +2438,8 @@ void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& edit
 bool MainWindow::pickingBody() const {
     return m_command == Command::DressUp || m_command == Command::Move || m_command == Command::Mirror ||
            m_command == Command::PressPull || m_command == Command::Combine || m_command == Command::Split ||
-           m_command == Command::Scale || m_command == Command::Measure || m_command == Command::Draft;
+           m_command == Command::Scale || m_command == Command::Measure || m_command == Command::Draft ||
+           m_command == Command::Appearance;
 }
 
 std::vector<kernel::Point3>* MainWindow::pickedBodies() {
@@ -3099,6 +3151,25 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
             return;
         }
     }
+    if (m_command == Command::Appearance && pick && pick->layer == "body" && pick->point) {
+        const double reach = std::max(8.0 * m_viewport->pixelSize(), 1e-3);
+        const auto index = kernel::solidAt(m_commandInput, *pick->point, reach);
+        if (!index) {
+            return;
+        }
+        const auto solids = kernel::solidsOf(m_commandInput);
+        const kernel::Shape& solid = solids[static_cast<std::size_t>(*index)];
+        // One appearance per body: replace what it wore.
+        std::erase_if(m_appearanceWork, [&](const core::Document::Appearance& a) {
+            return kernel::solidAt(m_commandInput, a.at, 1e-4) == index;
+        });
+        const int choice = m_panelChoices[0]->currentIndex();
+        if (choice > 0) {
+            m_appearanceWork.push_back({bodyRef(solid), kMaterials[choice - 1].name});
+        }
+        updateCommandPreview();
+        return;
+    }
     if (m_command == Command::Measure && pick && pick->layer == "body" && pick->point) {
         // An edge near the click, else the face under it; a third pick starts again.
         const double reach = std::max(8.0 * m_viewport->pixelSize(), 1e-3);
@@ -3346,6 +3417,55 @@ void MainWindow::editParameters() {
     recordHistory();
 }
 
+void MainWindow::updateBodyLooks(const kernel::Shape& body, const std::vector<core::Document::Appearance>& looks) {
+    std::vector<viewer::OcctViewport::BodyLook> out;
+    const auto solids = kernel::solidsOf(body);
+    const double tolerance = 1e-4 + 1e-6 * kernel::boundingSize(body);
+    for (const auto& look : looks) {
+        const Material* m = findMaterial(look.material);
+        const auto index = kernel::solidAt(body, look.at, tolerance);
+        if (m == nullptr || !index) {
+            continue;
+        }
+        // A later appearance on the same body wins.
+        const kernel::Shape& solid = solids[static_cast<std::size_t>(*index)];
+        std::erase_if(out, [&](const auto& l) { return kernel::sameShape(l.solid, solid); });
+        out.push_back({solid, m->color, m->metal});
+    }
+    m_viewport->setBodyLooks(std::move(out));
+}
+
+void MainWindow::startAppearance() {
+    if (busy()) {
+        return;
+    }
+    if (noBody(m_document.body())) {
+        statusBar()->showMessage(tr("There is no body to dress yet"), 6000);
+        return;
+    }
+    m_commandFeatureId.clear();
+    m_markerBeforeEdit = m_document.timeline().marker();
+    m_commandInput = m_document.body();
+    m_appearanceWork = m_document.appearances();
+    m_command = Command::Appearance;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Appearance"));
+    QStringList names{tr("Default (remove)")};
+    for (const Material& m : kMaterials) {
+        names << QString::fromLatin1(m.name);
+    }
+    m_panelChoices = {m_panel->addChoice(tr("Material"), names, 1)};
+    // Small colour swatches beside the names.
+    for (int i = 1; i < m_panelChoices[0]->count(); ++i) {
+        QPixmap swatch(14, 14);
+        swatch.fill(kMaterials[i - 1].color);
+        m_panelChoices[0]->setItemIcon(i, QIcon(swatch));
+    }
+    m_panelSelection = m_panel->addSelection(tr("Bodies"));
+    openCommandPanel();
+    statusBar()->showMessage(tr("Appearance: choose a material, then click the bodies to wear it"));
+}
+
 // ---------------------------------------------------------------------------
 // Design history: each finished operation stores the design as it was before.
 
@@ -3421,6 +3541,7 @@ void MainWindow::recompute() {
         m_dirty = true;
         updateTitle();
     }
+    updateBodyLooks(m_document.body(), m_document.appearances());
     m_viewport->setBody(m_document.body());
     refreshPanels();
     refreshSketchDisplay();

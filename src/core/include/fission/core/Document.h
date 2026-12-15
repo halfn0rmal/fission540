@@ -4,7 +4,10 @@
 #include "fission/core/Timeline.h"
 #include "fission/kernel/Shape.h"
 
+#include "fission/kernel/Primitives.h"
+
 #include <string>
+#include <vector>
 
 namespace fission::core {
 
@@ -17,6 +20,15 @@ public:
 
     // User parameters; recompute() evaluates them before the timeline.
     [[nodiscard]] Parameters& parameters() { return m_parameters; }
+
+    // Fusion-style appearances: a body (found by a point on it) shown in a material.
+    // Not features: they do not change the model, only how it looks.
+    struct Appearance {
+        kernel::Point3 at;
+        std::string material; // a name from the UI's material library
+    };
+    [[nodiscard]] std::vector<Appearance>& appearances() { return m_appearances; }
+    [[nodiscard]] const std::vector<Appearance>& appearances() const { return m_appearances; }
     [[nodiscard]] const Parameters& parameters() const { return m_parameters; }
 
     void recompute();
@@ -30,6 +42,7 @@ public:
 private:
     Timeline m_timeline;
     Parameters m_parameters;
+    std::vector<Appearance> m_appearances;
     kernel::Shape m_body;
     int m_nextId = 1;
 };

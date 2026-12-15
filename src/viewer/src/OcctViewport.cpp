@@ -3,6 +3,11 @@
 #include "fission/kernel/occt/Native.h"
 
 #include <AIS_TextLabel.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopExp.hxx>
+#include <Prs3d_ShadingAspect.hxx>
+#include <AIS_ColoredDrawer.hxx>
+#include <AIS_ColoredShape.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
@@ -228,6 +233,8 @@ void OcctViewport::setSection(const std::optional<kernel::Plane>& plane) {
     setBody(m_bodyShape, m_bodyPickFaces);
 }
 
+void OcctViewport::setBodyLooks(std::vector<BodyLook> looks) { m_bodyLooks = std::move(looks); }
+
 void OcctViewport::setVisualStyle(VisualStyle style) {
     if (style == m_visualStyle) {
         return;
@@ -365,7 +372,9 @@ void OcctViewport::setLayer(const QString& layer, const std::vector<DisplayItem>
             continue;
         }
         const DisplayStyle& st = item.style;
-        Handle(AIS_Shape) obj = new AIS_Shape(kernel::occt::native(item.shape));
+        // The body can have solids in their own appearance.
+        Handle(AIS_Shape) obj = layer == "body" ? Handle(AIS_Shape)(new AIS_ColoredShape(kernel::occt::native(item.shape)))
+                                                : new AIS_Shape(kernel::occt::native(item.shape));
         const Quantity_Color color = toColor(st.color);
         obj->SetColor(color);
         obj->SetWidth(st.lineWidth);
@@ -393,6 +402,33 @@ void OcctViewport::setLayer(const QString& layer, const std::vector<DisplayItem>
             material.SetEmissiveColor(Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_RGB));
             material.SetShininess(0.45f);
             obj->SetMaterial(material);
+            if (layer == "body" && !m_bodyLooks.empty()) {
+                auto colored = Handle(AIS_ColoredShape)::DownCast(obj);
+                TopTools_IndexedMapOfShape solids;
+                TopExp::MapShapes(kernel::occt::native(item.shape), TopAbs_SOLID, solids);
+                for (const BodyLook& look : m_bodyLooks) {
+                    const TopoDS_Shape& target = kernel::occt::native(look.solid);
+                    for (int i = 1; i <= solids.Extent(); ++i) {
+                        if (!solids(i).IsSame(target)) {
+                            continue;
+                        }
+                        const Quantity_Color c = toColor(look.color);
+                        Graphic3d_MaterialAspect m = material;
+                        m.SetAmbientColor(c);
+                        m.SetDiffuseColor(c);
+                        // Metals: bright, tinted highlights; plastics: soft white ones.
+                        const double sheen = look.metal ? 0.75 : 0.25;
+                        m.SetSpecularColor(look.metal ? Quantity_Color(c.Red() * 0.5 + 0.5 * sheen, c.Green() * 0.5 + 0.5 * sheen,
+                                                                       c.Blue() * 0.5 + 0.5 * sheen, Quantity_TOC_RGB)
+                                                      : Quantity_Color(sheen, sheen, sheen, Quantity_TOC_RGB));
+                        m.SetShininess(look.metal ? 0.8f : 0.5f);
+                        Handle(AIS_ColoredDrawer) d = colored->CustomAspects(solids(i));
+                        d->SetShadingAspect(new Prs3d_ShadingAspect());
+                        d->ShadingAspect()->SetMaterial(m);
+                        d->ShadingAspect()->SetColor(c);
+                    }
+                }
+            }
             drawer->SetFaceBoundaryDraw(st.edges);
             drawer->SetFaceBoundaryAspect(
                 new Prs3d_LineAspect(Quantity_Color(0.22, 0.24, 0.27, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 1.2));

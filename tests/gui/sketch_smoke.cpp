@@ -822,6 +822,22 @@ int main(int argc, char* argv[]) {
         std::printf("section: %s, then %s\n", on ? "on" : "NOT ON", window->viewport()->hasSection() ? "STILL ON" : "off");
         ok = ok && on && !window->viewport()->hasSection();
     }
+    // Appearance: the raised copy of the plate in polished brass.
+    {
+        trigger("Home");
+        QTest::qWait(300);
+        trigger("Appea&rance...");
+        QTest::qWait(300);
+        QDialog* lookPanel = panelTitled("Appearance");
+        auto* material = lookPanel->findChildren<QComboBox*>().at(0);
+        material->setCurrentIndex(material->findText("Brass - Polished"));
+        click(at(0, 12.5, 60));
+        QTest::qWait(300);
+        accept(lookPanel);
+        screenshot("9n-appearance");
+        std::printf("appearance: %zu applied\n", w.document().appearances().size());
+        ok = ok && w.document().appearances().size() == 1;
+    }
     const double savedVolume = kernel::volume(w.document().body());
 
     // Save, reopen, and check the design rebuilds the same.
@@ -833,7 +849,8 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 21;
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 21 &&
+         w.document().appearances().size() == 1;
     screenshot("8-reopened");
     QFile::remove(file);
 

@@ -98,6 +98,13 @@ public:
     // Replaces the displayed body (layer "body"); its faces can be made pickable.
     void setBody(const kernel::Shape& body, bool pickFaces = false);
     void setVisualStyle(VisualStyle style);
+    // Appearances: solids of the body drawn in their own colour (and metallic sheen).
+    struct BodyLook {
+        kernel::Shape solid;
+        QColor color;
+        bool metal = false;
+    };
+    void setBodyLooks(std::vector<BodyLook> looks);
     [[nodiscard]] VisualStyle visualStyle() const { return m_visualStyle; }
     void setNavMode(NavMode mode);
     [[nodiscard]] NavMode navMode() const { return m_navMode; }
@@ -190,6 +197,7 @@ private:
     std::optional<kernel::Plane> m_plane;
     kernel::Shape m_bodyShape;
     Handle(Graphic3d_ClipPlane) m_section;
+    std::vector<BodyLook> m_bodyLooks;
     bool m_bodyPickFaces = false;
     VisualStyle m_visualStyle = VisualStyle::ShadedWithEdges;
     NavMode m_navMode = NavMode::None;

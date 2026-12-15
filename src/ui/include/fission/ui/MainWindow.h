@@ -113,6 +113,9 @@ private:
     void startCombine(const std::string& editFeatureId = {});
     void startMeasure();
     void startSection();
+    void startAppearance();
+    // Tells the viewport which solids of `body` wear which appearance.
+    void updateBodyLooks(const kernel::Shape& body, const std::vector<core::Document::Appearance>& looks);
     void startDraft(const std::string& editFeatureId = {});
     void startSplit(const std::string& editFeatureId = {});
     void startScale(const std::string& editFeatureId = {});
@@ -213,6 +216,7 @@ private:
         Measure,
         Draft,
         Section,
+        Appearance,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -238,6 +242,7 @@ private:
     features::ConstructionPlaneFeature::Params m_sectionParams; // Section Analysis: plane + offset
     std::optional<kernel::Plane> m_section;                     // the section shown, if any
     QAction* m_sectionAction = nullptr;
+    std::vector<core::Document::Appearance> m_appearanceWork; // Appearance: being edited
     features::SplitBodyFeature::Params m_splitParams;
     features::ScaleFeature::Params m_scaleParams;
     features::DraftFeature::Params m_draftParams;

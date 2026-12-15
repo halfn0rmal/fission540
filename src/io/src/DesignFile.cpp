@@ -900,6 +900,16 @@ std::string designToJson(const core::Document& document) {
         list.push(fj);
     }
     root["features"] = list;
+    if (!document.appearances().empty()) {
+        Json looks = Json::array();
+        for (const auto& a : document.appearances()) {
+            Json aj = Json::object();
+            aj["at"] = vec3(a.at.x, a.at.y, a.at.z);
+            aj["material"] = a.material;
+            looks.push(aj);
+        }
+        root["appearances"] = looks;
+    }
     if (!document.parameters().list().empty()) {
         Json params = Json::array();
         for (const core::Parameter& p : document.parameters().list()) {
@@ -928,6 +938,12 @@ void designFromJson(const std::string& text, core::Document& document) {
     if (version > kVersion) {
         throw std::runtime_error("this design was saved by a newer Fission540 (file version " +
                                  std::to_string(version) + ")");
+    }
+    if (root.has("appearances")) {
+        for (const Json& aj : root.at("appearances").items()) {
+            const auto v = readVec3(aj.at("at"));
+            document.appearances().push_back({{v[0], v[1], v[2]}, aj.at("material").string()});
+        }
     }
     if (root.has("parameters")) {
         std::vector<core::Parameter> params;

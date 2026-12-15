@@ -8,6 +8,7 @@
 #include <QPalette>
 #include <QPixmap>
 #include <QPolygonF>
+#include <QRadialGradient>
 #include <QStyleFactory>
 
 #include <cmath>
@@ -475,6 +476,19 @@ const QHash<QString, Draw>& drawings() {
             p.setPen(pen(kInk, 1.2));
             p.setBrush(QColor(140, 150, 162));
             p.drawPolygon(inner);
+            p.setBrush(Qt::NoBrush);
+        };
+        d["appearance"] = [](QPainter& p) {
+            // A shaded sphere over a paint swatch.
+            QRadialGradient g(QPointF(13, 11), 12);
+            g.setColorAt(0.0, QColor(255, 255, 255));
+            g.setColorAt(0.35, QColor(120, 170, 230));
+            g.setColorAt(1.0, QColor(30, 70, 140));
+            p.setPen(pen(kInk, 1.0));
+            p.setBrush(g);
+            p.drawEllipse(QPointF(16, 15), 11, 11);
+            p.setBrush(QColor(232, 137, 43));
+            p.drawRoundedRect(QRectF(19, 21, 10, 8), 2, 2);
             p.setBrush(Qt::NoBrush);
         };
         d["section"] = [](QPainter& p) {
