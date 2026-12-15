@@ -200,6 +200,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     createTimeline();
     refreshPanels();
     updateTitle();
+    resetHistory();
     statusBar()->showMessage(tr("Ready. Create Sketch to start a design."));
 }
 
@@ -251,6 +252,7 @@ void MainWindow::newDesign() {
     m_path.clear();
     m_loading = true;
     recompute();
+    resetHistory();
     m_loading = false;
     m_dirty = false;
     updateTitle();
@@ -284,6 +286,7 @@ bool MainWindow::openFile(const QString& path) {
     recompute();
     m_loading = false;
     m_dirty = false;
+    resetHistory();
     updateTitle();
     m_viewport->homeView();
     return true;
@@ -577,8 +580,26 @@ void MainWindow::createSketchToolbar() {
     QAction* remove =
         make(tr("Delete"), QKeySequence(QKeySequence::Delete), onEditor([](SketchEditor& e) { e.deleteSelection(); }));
     remove->setIcon(icon("delete"));
-    QAction* undo = make(tr("Undo"), QKeySequence(QKeySequence::Undo), onEditor([](SketchEditor& e) { e.undo(); }));
-    QAction* redo = make(tr("Redo"), QKeySequence(Qt::CTRL | Qt::Key_Y), onEditor([](SketchEditor& e) { e.redo(); }));
+    // Undo / Redo work on the sketch while one is open, otherwise on the design.
+    QAction* undo = make(tr("Undo"), QKeySequence(QKeySequence::Undo), [this] {
+        if (m_sketchEditor != nullptr) {
+            m_sketchEditor->undo();
+        } else {
+            undoDesign();
+        }
+    });
+    QAction* redo = make(tr("Redo"), QKeySequence(Qt::CTRL | Qt::Key_Y), [this] {
+        if (m_sketchEditor != nullptr) {
+            m_sketchEditor->redo();
+        } else {
+            redoDesign();
+        }
+    });
+    // Always available, unlike the other sketch actions.
+    std::erase(m_sketchActions, undo);
+    std::erase(m_sketchActions, redo);
+    m_undoAction = undo;
+    m_redoAction = redo;
     undo->setIcon(icon("undo"));
     redo->setIcon(icon("redo"));
     auto* editMenu = new QMenu(tr("&Edit"), this);
@@ -680,6 +701,7 @@ void MainWindow::createTimeline() {
             if (marker != timeline.marker()) {
                 timeline.setMarker(marker);
                 recompute();
+                recordHistory();
             }
         };
     };
@@ -762,6 +784,7 @@ void MainWindow::addBox() {
     m_document.timeline().insert(
         std::make_unique<features::BoxFeature>(m_document.nextFeatureId(), uniqueName("Box"), dialog.params()));
     recompute();
+    recordHistory();
 }
 
 void MainWindow::importFile() {
@@ -785,6 +808,7 @@ void MainWindow::importFile() {
     m_document.timeline().insert(std::make_unique<features::ImportedBodyFeature>(
         m_document.nextFeatureId(), name, result.shape, path.toStdString()));
     recompute();
+    recordHistory();
 
     QString summary = tr("Imported %1 bodies, %2 faces.").arg(result.bodies).arg(result.faces);
     if (result.skippedFaces > 0) {
@@ -844,6 +868,11 @@ void MainWindow::showPlaneChoices() {
 }
 
 QAction* MainWindow::sketchAction(const QString& text) const {
+    for (QAction* a : {m_undoAction, m_redoAction}) {
+        if (a != nullptr && a->text() == text) {
+            return a;
+        }
+    }
     for (QAction* a : m_sketchActions) {
         if (a->text() == text) {
             return a;
@@ -1017,6 +1046,8 @@ void MainWindow::editSketch(const std::string& featureId) {
     for (QAction* a : m_sketchActions) {
         a->setEnabled(true);
     }
+    m_undoAction->setEnabled(true); // the sketch's own undo while it is open
+    m_redoAction->setEnabled(true);
     m_designToolbar->hide();
     m_sketchToolbar->show();
     refreshSketchDisplay();
@@ -1049,6 +1080,8 @@ void MainWindow::finishSketch() {
     m_sketchToolbar->hide();
     m_designToolbar->show();
     recompute();
+    recordHistory();
+    updateUndoActions();
     statusBar()->showMessage(tr("Sketch finished. Press E to extrude its profiles."));
 }
 
@@ -1154,6 +1187,7 @@ void MainWindow::finishExtrude(bool accepted) {
     m_extrudeFeatureId.clear();
     m_extrudeParams = {};
     recompute();
+    recordHistory();
 }
 
 // ---------------------------------------------------------------------------
@@ -1789,6 +1823,7 @@ void MainWindow::finishCommand(bool accepted) {
     m_axisSketchId.clear();
     m_choiceIds.clear();
     recompute();
+    recordHistory();
 }
 
 void MainWindow::openCommandPanel() {
@@ -2196,6 +2231,7 @@ void MainWindow::deleteFeature(std::size_t index) {
     }
     m_document.timeline().remove(index);
     recompute();
+    recordHistory();
 }
 
 // ---------------------------------------------------------------------------
@@ -2232,12 +2268,15 @@ void MainWindow::onTimelineMenu(const QPoint& pos) {
     } else if (chosen == rollHere) {
         timeline.setMarker(index + 1);
         recompute();
+        recordHistory();
     } else if (chosen == rollEnd) {
         timeline.setMarker(timeline.size());
         recompute();
+        recordHistory();
     } else if (chosen == suppress) {
         feature.setSuppressed(!feature.isSuppressed());
         recompute();
+        recordHistory();
     } else if (chosen == remove) {
         deleteFeature(index);
     }
@@ -2485,6 +2524,75 @@ void MainWindow::updateExtrudePreview() {
         m_viewport->clearLayer("preview");
         m_extrudePanel->setMessage(QString::fromUtf8(e.what()));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Design history: each finished operation stores the design as it was before.
+
+void MainWindow::resetHistory() {
+    m_undoStack.clear();
+    m_redoStack.clear();
+    m_currentState = io::designToJson(m_document);
+    updateUndoActions();
+}
+
+void MainWindow::recordHistory() {
+    std::string now;
+    try {
+        now = io::designToJson(m_document);
+    } catch (const std::exception&) {
+        return; // a design that cannot be saved cannot be stepped back to either
+    }
+    if (now == m_currentState) {
+        return;
+    }
+    m_undoStack.push_back(std::move(m_currentState));
+    if (m_undoStack.size() > 100) {
+        m_undoStack.erase(m_undoStack.begin());
+    }
+    m_redoStack.clear();
+    m_currentState = std::move(now);
+    updateUndoActions();
+}
+
+void MainWindow::restoreState(const std::string& state) {
+    core::Document restored;
+    io::designFromJson(state, restored);
+    m_document = std::move(restored);
+    m_extrudeParams = {};
+    recompute();
+}
+
+void MainWindow::undoDesign() {
+    if (busy() || m_undoStack.empty()) {
+        return;
+    }
+    m_redoStack.push_back(m_currentState);
+    m_currentState = m_undoStack.back();
+    m_undoStack.pop_back();
+    restoreState(m_currentState);
+    updateUndoActions();
+    statusBar()->showMessage(tr("Undone"), 2000);
+}
+
+void MainWindow::redoDesign() {
+    if (busy() || m_redoStack.empty()) {
+        return;
+    }
+    m_undoStack.push_back(m_currentState);
+    m_currentState = m_redoStack.back();
+    m_redoStack.pop_back();
+    restoreState(m_currentState);
+    updateUndoActions();
+    statusBar()->showMessage(tr("Redone"), 2000);
+}
+
+void MainWindow::updateUndoActions() {
+    if (m_undoAction == nullptr || m_sketchEditor != nullptr) {
+        return;
+    }
+    m_undoAction->setEnabled(!m_undoStack.empty());
+    m_redoAction->setEnabled(!m_redoStack.empty());
 }
 
 void MainWindow::recompute() {

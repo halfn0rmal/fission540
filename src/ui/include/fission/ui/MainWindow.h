@@ -97,6 +97,13 @@ private:
     void startPattern(features::PatternFeature::Kind kind, const std::string& editFeatureId = {});
     // Shows the command's panel and locks the other model commands until it closes.
     void openCommandPanel();
+    // Design-level undo: snapshots of the design (as saved) after each finished operation.
+    void resetHistory();
+    void recordHistory();
+    void restoreState(const std::string& state);
+    void undoDesign();
+    void redoDesign();
+    void updateUndoActions();
     void startMove(const std::string& editFeatureId = {});
     void startMirror(const std::string& editFeatureId = {});
     void startPressPull(const std::string& editFeatureId = {});
@@ -151,6 +158,11 @@ private:
     QAction* m_holeAction = nullptr;
     QAction* m_planeAction = nullptr;
     QAction* m_moveAction = nullptr;
+    QAction* m_undoAction = nullptr;
+    QAction* m_redoAction = nullptr;
+    std::vector<std::string> m_undoStack;
+    std::vector<std::string> m_redoStack;
+    std::string m_currentState;
     QAction* m_mirrorAction = nullptr;
     QAction* m_pressPullAction = nullptr;
 

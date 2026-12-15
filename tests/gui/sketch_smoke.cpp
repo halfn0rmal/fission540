@@ -596,6 +596,22 @@ int main(int argc, char* argv[]) {
                     kernel::solidCount(w.document().body()));
         ok = ok && near(actual, finalVolume + cup, 1e-6) && kernel::solidCount(w.document().body()) == 3 && cup > 400.0;
     }
+    // Design undo / redo: the extrude goes and comes back.
+    {
+        const std::size_t before = w.document().timeline().size();
+        const double withCup = kernel::volume(w.document().body());
+        trigger("Undo");
+        QTest::qWait(300);
+        const std::size_t undone = w.document().timeline().size();
+        const double undoneVolume = kernel::volume(w.document().body());
+        trigger("Redo");
+        QTest::qWait(300);
+        std::printf("undo: %zu -> %zu features, volume %.3f (expected %.3f); redo: %zu features, %.3f\n", before,
+                    undone, undoneVolume, finalVolume, w.document().timeline().size(),
+                    kernel::volume(w.document().body()));
+        ok = ok && undone == before - 1 && near(undoneVolume, finalVolume, 1e-9) &&
+             w.document().timeline().size() == before && near(kernel::volume(w.document().body()), withCup, 1e-9);
+    }
     const double savedVolume = kernel::volume(w.document().body());
 
     // Save, reopen, and check the design rebuilds the same.
