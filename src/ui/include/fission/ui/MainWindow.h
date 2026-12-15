@@ -111,6 +111,7 @@ private:
     void startPressPull(const std::string& editFeatureId = {});
     void startLoft(const std::string& editFeatureId = {});
     void startCombine(const std::string& editFeatureId = {});
+    void startMeasure();
     void startSplit(const std::string& editFeatureId = {});
     void startScale(const std::string& editFeatureId = {});
     // The bodies the running body command has picked (Move, Mirror, Split, Scale).
@@ -207,6 +208,7 @@ private:
         Combine,
         Split,
         Scale,
+        Measure,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -228,6 +230,7 @@ private:
     features::CombineFeature::Params m_combineParams;
     bool m_combineHasTarget = false;
     bool m_planesPickable = false; // the origin planes shown can be clicked
+    std::vector<kernel::Shape> m_measurePicks; // Measure: up to two edges or faces
     features::SplitBodyFeature::Params m_splitParams;
     features::ScaleFeature::Params m_scaleParams;
     features::SweepFeature::Params m_sweepParams;

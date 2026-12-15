@@ -525,7 +525,15 @@ void MainWindow::createActions() {
                   parameters});
     ribbon.group(tr("CONSTRUCT"), {offsetPlane}, {offsetPlane});
     ribbon.group(tr("INSERT"), {importAction}, {importAction});
-    ribbon.group(tr("INSPECT"), {fit, home}, {fit, home});
+    QAction* measure = new QAction(icon("measure"), tr("Measure"), this);
+    measure->setShortcut(QKeySequence(Qt::Key_I));
+    measure->setToolTip(tr("Measure lengths, areas, distances and angles (I)"));
+    connect(measure, &QAction::triggered, this, &MainWindow::startMeasure);
+    addAction(measure);
+    viewMenu->addSeparator();
+    viewMenu->addAction(measure);
+    m_modelActions.push_back(measure);
+    ribbon.group(tr("INSPECT"), {measure, fit, home}, {measure, nullptr, fit, home});
     ribbon.finish();
     m_modelActions.push_back(importAction);
 
@@ -1599,7 +1607,7 @@ void MainWindow::readCommandPanel() {
         m_scaleParams.aboutOrigin = m_panelChoices[0]->currentIndex() == 1;
         return;
     }
-    if (m_command == Command::Split) {
+    if (m_command == Command::Split || m_command == Command::Measure) {
         return;
     }
     if (m_command == Command::Loft) {
@@ -1702,6 +1710,68 @@ void MainWindow::updateCommandPreview() {
             m_viewport->setBody(m_commandInput);
             m_panel->setMessage(QString::fromUtf8(e.what()));
         }
+        return;
+    }
+    if (m_command == Command::Measure) {
+        auto describe = [](const kernel::Shape& s) {
+            return kernel::faceCount(s) > 0 ? tr("Face") : tr("Edge");
+        };
+        auto mm = [](double v) { return QString::number(v, 'f', 3) + " mm"; };
+        std::vector<viewer::DisplayItem> picked;
+        for (const kernel::Shape& s : m_measurePicks) {
+            viewer::DisplayItem item;
+            item.shape = s;
+            item.style.color = kPickHighlight;
+            const bool face = kernel::faceCount(s) > 0;
+            item.style.shaded = face;
+            item.style.transparency = face ? 0.5 : 0.0;
+            item.style.lineWidth = 3.0;
+            picked.push_back(item);
+        }
+        m_viewport->setLayer("picked", picked);
+        m_panelLabels[0]->setText(m_measurePicks.empty() ? tr("Click an edge or face") : describe(m_measurePicks[0]));
+        m_panelLabels[1]->setText(m_measurePicks.size() < 2 ? tr("(optional)") : describe(m_measurePicks[1]));
+        QString size;
+        QString distance;
+        QString angle;
+        std::vector<viewer::DisplayItem> lines;
+        std::vector<viewer::DisplayLabel> labels;
+        if (m_measurePicks.size() == 1) {
+            const kernel::Shape& s = m_measurePicks[0];
+            size = kernel::faceCount(s) > 0 ? tr("Area %1 mm²").arg(QString::number(kernel::surfaceArea(s), 'f', 3))
+                                            : tr("Length %1").arg(mm(kernel::edgeLength(s)));
+        } else if (m_measurePicks.size() == 2) {
+            try {
+                const kernel::Closest c = kernel::closest(m_measurePicks[0], m_measurePicks[1]);
+                distance = mm(c.distance);
+                const double dx = c.b.x - c.a.x;
+                const double dy = c.b.y - c.a.y;
+                const double dz = c.b.z - c.a.z;
+                distance += tr("   (X %1  Y %2  Z %3)")
+                                .arg(QString::number(dx, 'f', 2), QString::number(dy, 'f', 2), QString::number(dz, 'f', 2));
+                if (c.distance > 1e-9) {
+                    viewer::DisplayItem line;
+                    line.shape = kernel::makeSegment(c.a, c.b);
+                    line.style.color = QColor(6, 150, 215);
+                    line.style.lineWidth = 2.0;
+                    lines.push_back(line);
+                    viewer::DisplayLabel label;
+                    label.position = {(c.a.x + c.b.x) / 2.0, (c.a.y + c.b.y) / 2.0, (c.a.z + c.b.z) / 2.0};
+                    label.text = mm(c.distance);
+                    label.color = QColor(6, 110, 180);
+                    labels.push_back(label);
+                }
+            } catch (const std::exception& e) {
+                distance = QString::fromUtf8(e.what());
+            }
+            if (const auto a = kernel::angleBetween(m_measurePicks[0], m_measurePicks[1])) {
+                angle = QString::number(*a * 180.0 / std::numbers::pi, 'f', 2) + QString::fromUtf8("\u00B0");
+            }
+        }
+        m_panelLabels[2]->setText(size.isEmpty() ? QString::fromUtf8("\u2014") : size);
+        m_panelLabels[3]->setText(distance.isEmpty() ? QString::fromUtf8("\u2014") : distance);
+        m_panelLabels[4]->setText(angle.isEmpty() ? QString::fromUtf8("\u2014") : angle);
+        m_viewport->setLayer("preview", lines, labels);
         return;
     }
     if (m_command == Command::Loft || m_command == Command::Sweep) {
@@ -2022,6 +2092,8 @@ void MainWindow::finishCommand(bool accepted) {
         case Command::Combine:
             timeline.insert(std::make_unique<CombineFeature>(id, uniqueName("Combine"), m_combineParams));
             break;
+        case Command::Measure:
+            break; // measuring changes nothing
         case Command::Split:
             timeline.insert(std::make_unique<SplitBodyFeature>(id, uniqueName("SplitBody"), m_splitParams));
             break;
@@ -2082,6 +2154,7 @@ void MainWindow::finishCommand(bool accepted) {
     }
     m_commandFeatureId.clear();
     m_commandInput = {};
+    m_measurePicks.clear();
     m_extrudeParams = {};
     m_axisSketchId.clear();
     m_choiceIds.clear();
@@ -2250,7 +2323,7 @@ void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& edit
 bool MainWindow::pickingBody() const {
     return m_command == Command::DressUp || m_command == Command::Move || m_command == Command::Mirror ||
            m_command == Command::PressPull || m_command == Command::Combine || m_command == Command::Split ||
-           m_command == Command::Scale;
+           m_command == Command::Scale || m_command == Command::Measure;
 }
 
 std::vector<kernel::Point3>* MainWindow::pickedBodies() {
@@ -2403,6 +2476,31 @@ void MainWindow::startPressPull(const std::string& editFeatureId) {
     m_panelSize->setSingleStep(0.5);
     openCommandPanel();
     statusBar()->showMessage(tr("Press Pull: click faces, then type how far to move them (negative pushes in)"));
+}
+
+void MainWindow::startMeasure() {
+    if (busy()) {
+        return;
+    }
+    if (noBody(m_document.body())) {
+        statusBar()->showMessage(tr("There is nothing to measure yet"), 6000);
+        return;
+    }
+    m_commandFeatureId.clear();
+    m_markerBeforeEdit = m_document.timeline().marker();
+    m_commandInput = m_document.body();
+    m_measurePicks.clear();
+    m_command = Command::Measure;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Measure"));
+    m_panelLabels = {
+        m_panel->addSelection(tr("Selection 1")), m_panel->addSelection(tr("Selection 2")),
+        m_panel->addSelection(tr("Size")),        m_panel->addSelection(tr("Distance")),
+        m_panel->addSelection(tr("Angle")),
+    };
+    openCommandPanel();
+    m_viewport->setBody(m_commandInput, true);
+    statusBar()->showMessage(tr("Measure: click an edge or face, and a second one to measure between them"));
 }
 
 void MainWindow::startCombine(const std::string& editFeatureId) {
@@ -2865,6 +2963,25 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
             updateCommandPreview();
             return;
         }
+    }
+    if (m_command == Command::Measure && pick && pick->layer == "body" && pick->point) {
+        // An edge near the click, else the face under it; a third pick starts again.
+        const double reach = std::max(8.0 * m_viewport->pixelSize(), 1e-3);
+        kernel::Shape hit;
+        if (const auto edge = kernel::findEdge(m_commandInput, *pick->point, reach)) {
+            hit = *edge;
+        } else if (!pick->face.isNull()) {
+            hit = pick->face;
+        }
+        if (hit.isNull()) {
+            return;
+        }
+        if (m_measurePicks.size() >= 2) {
+            m_measurePicks.clear();
+        }
+        m_measurePicks.push_back(hit);
+        updateCommandPreview();
+        return;
     }
     if ((m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull ||
          m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale) &&

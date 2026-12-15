@@ -20,6 +20,7 @@
 #include <QDir>
 #include <QFile>
 #include <QDoubleSpinBox>
+#include <QLabel>
 #include <QSpinBox>
 #include <QProcess>
 #include <QPushButton>
@@ -741,6 +742,32 @@ int main(int argc, char* argv[]) {
         window->viewport()->setVisualStyle(viewer::OcctViewport::VisualStyle::ShadedWithEdges);
         std::printf("look at %s\n", looked ? "worked" : "FAILED");
         ok = ok && looked;
+    }
+    // Measure: the plate's top and the loft's top are both flat and level.
+    {
+        trigger("Home");
+        QTest::qWait(300);
+        trigger("Measure");
+        QTest::qWait(300);
+        QDialog* measurePanel = panelTitled("Measure");
+        click(at(30, 20, 20));
+        QTest::qWait(200);
+        click(at(60, -60, 25));
+        QTest::qWait(300);
+        screenshot("9k-measure");
+        QString angle;
+        QString size;
+        for (QLabel* l : measurePanel->findChildren<QLabel*>()) {
+            if (l->text().endsWith(QString::fromUtf8("\u00B0"))) {
+                angle = l->text();
+            }
+        }
+        std::printf("measure: angle %s\n", qPrintable(angle));
+        ok = ok && angle == QString::fromUtf8("0.00\u00B0");
+        const std::size_t features = w.document().timeline().size();
+        accept(measurePanel);
+        ok = ok && w.document().timeline().size() == features; // measuring adds nothing
+        (void)size;
     }
     const double savedVolume = kernel::volume(w.document().body());
 

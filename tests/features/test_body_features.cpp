@@ -254,3 +254,18 @@ TEST_CASE("Combine, Split and Scale survive a save/load round trip", "[body][io]
     CHECK(io::designToJson(loaded) == text);
     CHECK_THAT(kernel::volume(loaded.body()), WithinRel(kernel::volume(doc.body()), 1e-12));
 }
+
+TEST_CASE("Measuring: lengths, areas, distances and angles", "[measure]") {
+    const kernel::Shape b = box();
+    const auto top = *kernel::findFace(b, {10.0, 5.0, 5.0}, 1e-6);
+    const auto bottom = *kernel::findFace(b, {10.0, 5.0, 0.0}, 1e-6);
+    const auto side = *kernel::findFace(b, {0.0, 5.0, 2.5}, 1e-6);
+    const auto edge = *kernel::findEdge(b, {10.0, 0.0, 5.0}, 1e-6);
+    CHECK_THAT(kernel::edgeLength(edge), WithinRel(20.0, 1e-9));
+    CHECK_THAT(kernel::surfaceArea(top), WithinRel(200.0, 1e-9));
+    CHECK_THAT(kernel::closest(top, bottom).distance, WithinAbs(5.0, 1e-9));
+    CHECK_THAT(*kernel::angleBetween(top, bottom), WithinAbs(0.0, 1e-9));
+    CHECK_THAT(*kernel::angleBetween(top, side), WithinAbs(std::numbers::pi / 2.0, 1e-9));
+    CHECK_THAT(*kernel::angleBetween(edge, top), WithinAbs(0.0, 1e-9)); // the edge lies along the face
+    CHECK_THAT(*kernel::angleBetween(edge, side), WithinAbs(std::numbers::pi / 2.0, 1e-9));
+}

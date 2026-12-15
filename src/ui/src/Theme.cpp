@@ -477,6 +477,21 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["measure"] = [](QPainter& p) {
+            // A ruler with a dimension arrow over it.
+            p.setPen(pen(kInk, 1.3));
+            p.setBrush(QColor(240, 210, 120));
+            p.drawRect(QRectF(3, 17, 26, 9));
+            p.setBrush(Qt::NoBrush);
+            for (int i = 0; i < 6; ++i) {
+                const double x = 6 + i * 4.0;
+                p.drawLine(QPointF(x, 17), QPointF(x, i % 2 == 0 ? 22 : 20));
+            }
+            p.setPen(pen(kBlue, 1.6));
+            p.drawLine(QPointF(6, 9), QPointF(26, 9));
+            arrowHead(p, {4, 9}, {9, 9}, 4.0, kBlue);
+            arrowHead(p, {28, 9}, {23, 9}, 4.0, kBlue);
+        };
         d["combine"] = [](QPainter& p) {
             // Two overlapping blocks merging.
             block(p, {12, 29}, 14, 10, kFace);

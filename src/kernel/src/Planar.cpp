@@ -561,6 +561,13 @@ Shape makePlaneSquare(const Plane& plane, double halfSize) {
     return occt::wrap(BRepBuilderAPI_MakeFace(pln, -halfSize, halfSize, -halfSize, halfSize).Face());
 }
 
+Shape makeSegment(const Point3& a, const Point3& b) {
+    if (std::hypot(b.x - a.x, b.y - a.y, b.z - a.z) < kTolerance) {
+        return makeVertex(a);
+    }
+    return occt::wrap(BRepBuilderAPI_MakeEdge(toPnt(a), toPnt(b)).Edge());
+}
+
 Shape makeVertex(const Point3& point) { return occt::wrap(BRepBuilderAPI_MakeVertex(toPnt(point)).Vertex()); }
 
 Shape extrude(const std::vector<Shape>& faces, const Vec3& direction, double from, double to) {

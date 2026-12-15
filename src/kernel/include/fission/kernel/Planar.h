@@ -95,6 +95,7 @@ Shape makePlaneSquare(const Plane& plane, double halfSize);
 // Display geometry.
 Shape makeEdge(const Plane& plane, const PlanarCurve& curve);
 Shape makeVertex(const Point3& point);
+Shape makeSegment(const Point3& a, const Point3& b);
 
 // Sweeps faces along `direction` (any length; normalised) from offset `from` to offset
 // `to` (to > from). Several faces give one fused result, with coplanar seams merged.
