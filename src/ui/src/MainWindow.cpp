@@ -559,6 +559,8 @@ void MainWindow::createSketchToolbar() {
         tool(tr("Center Rectangle"), QKeySequence(), SketchEditor::Tool::CenterRectangle, "centerRectangle");
     QAction* polygon = tool(tr("Polygon"), QKeySequence(), SketchEditor::Tool::Polygon, "polygon");
     QAction* slot = tool(tr("Slot"), QKeySequence(), SketchEditor::Tool::Slot, "slot");
+    QAction* spline = tool(tr("Spline"), QKeySequence(), SketchEditor::Tool::Spline, "spline");
+    QAction* offset = tool(tr("Offset"), QKeySequence(Qt::Key_O), SketchEditor::Tool::Offset, "offset");
     QAction* sketchFillet = tool(tr("Fillet"), QKeySequence(), SketchEditor::Tool::Fillet, "sketchFillet");
     QAction* mirror = tool(tr("Mirror"), QKeySequence(), SketchEditor::Tool::Mirror, "mirror");
 
@@ -617,9 +619,9 @@ void MainWindow::createSketchToolbar() {
     rectangleMenu->setIcon(icon("rectangle"));
     rectangleMenu->addAction(rectangle);
     rectangleMenu->addAction(centerRectangle);
-    ribbon.group(tr("CREATE"), {line, rectangle, circle, arc, polygon, slot, mirror, project, dimension},
-                 {line, rectangleMenu->menuAction(), circle, arc, polygon, slot, point, nullptr, mirror, nullptr,
-                  projectMenu->menuAction(), nullptr, dimension});
+    ribbon.group(tr("CREATE"), {line, rectangle, circle, arc, polygon, slot, spline, offset, mirror, project, dimension},
+                 {line, rectangleMenu->menuAction(), circle, arc, polygon, slot, spline, point, nullptr, offset,
+                  mirror, nullptr, projectMenu->menuAction(), nullptr, dimension});
     ribbon.group(tr("MODIFY"), {sketchFillet, trim, extend, construction},
                  {sketchFillet, trim, extend, nullptr, construction, remove});
     ribbon.group(tr("CONSTRAINTS"), constraintActions, constraintActions);

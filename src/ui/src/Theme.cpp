@@ -477,6 +477,24 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["offset"] = [](QPainter& p) {
+            // A rounded rectangle and its offset copy around it.
+            p.setPen(pen(kInk, 1.8));
+            p.drawRoundedRect(QRectF(10, 12, 12, 9), 2.5, 2.5);
+            p.setPen(pen(kBlue, 1.8));
+            p.drawRoundedRect(QRectF(4, 6, 24, 21), 6, 6);
+        };
+        d["spline"] = [](QPainter& p) {
+            QPainterPath curve;
+            curve.moveTo(4, 24);
+            curve.cubicTo(9, 4, 16, 6, 17, 16);
+            curve.cubicTo(18, 26, 25, 26, 28, 8);
+            p.setPen(pen(kInk, 2.0));
+            p.drawPath(curve);
+            dot(p, {4, 24});
+            dot(p, {17, 16});
+            dot(p, {28, 8});
+        };
         d["pressPull"] = [](QPainter& p) {
             // A block whose top face is pulled up, the face lit and an arrow both ways.
             block(p, {14, 30}, 20, 10, kFace);

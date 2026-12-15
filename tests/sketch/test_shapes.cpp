@@ -1,6 +1,9 @@
+#include "fission/features/SketchFeature.h"
+#include "fission/kernel/Planar.h"
 #include "fission/sketch/Shapes.h"
 #include "fission/sketch/Solver.h"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -8,6 +11,9 @@
 #include <numbers>
 
 using namespace fission::sketch;
+namespace sketch = fission::sketch;
+namespace kernel = fission::kernel;
+namespace features = fission::features;
 using Catch::Matchers::WithinAbs;
 
 namespace {
@@ -141,4 +147,127 @@ TEST_CASE("Mirror copies geometry symmetrically across a line", "[shapes]") {
     CHECK_THAT(s.geometry(created[0]).a.y, WithinAbs(s.geometry(a).a.y, 1e-6));
     // The end on the axis is shared, not mirrored apart.
     CHECK_THAT(s.geometry(created[1]).b.x, WithinAbs(0.0, 1e-6));
+}
+
+TEST_CASE("Splines: a closed one is a profile, an open one closes a region", "[sketch][spline]") {
+    sketch::Sketch s;
+    s.addSpline({{0, 0}, {20, -5}, {30, 10}, {10, 20}}, true);
+    auto profiles = kernel::buildProfiles(kernel::Plane::xy(), features::SketchFeature::profileCurves(s));
+    REQUIRE(profiles.size() == 1);
+    CHECK(profiles[0].area > 300.0);
+
+    // A line with a bulging spline across its ends.
+    sketch::Sketch t;
+    const int line = t.addLine({0, 0}, {40, 0});
+    const int curve = t.addSpline({{40, 0}, {30, 15}, {10, 15}, {0, 0}});
+    for (auto [a, b] : {std::pair{sketch::Ref{line, sketch::Role::End}, sketch::Ref{curve, sketch::Role::Start}},
+                        std::pair{sketch::Ref{curve, sketch::Role::End}, sketch::Ref{line, sketch::Role::Start}}}) {
+        sketch::Constraint c;
+        c.type = sketch::ConstraintType::Coincident;
+        c.a = a;
+        c.b = b;
+        REQUIRE(sketch::addConstraint(t, c) == sketch::AddStatus::Added);
+    }
+    profiles = kernel::buildProfiles(kernel::Plane::xy(), features::SketchFeature::profileCurves(t));
+    REQUIRE(profiles.size() == 1);
+    // Lengthening the line drags the spline's end with it; its fit points stay.
+    sketch::Constraint len;
+    len.type = sketch::ConstraintType::Distance;
+    len.a = {line, sketch::Role::Edge};
+    len.value = 50.0;
+    REQUIRE(sketch::addConstraint(t, len) == sketch::AddStatus::Added);
+    const auto& g = t.geometry(curve);
+    CHECK(sketch::length(g.a - t.geometry(line).b) < 1e-6);
+    CHECK(sketch::length(g.b - t.geometry(line).a) < 1e-6);
+    CHECK(sketch::length(g.a - g.b) == Catch::Approx(50.0).margin(1e-6));
+    CHECK(g.fit.size() == 2);
+    CHECK(g.fit[0].x == 30.0);
+    // Edge constraints on a spline are refused rather than mis-solved.
+    sketch::Constraint bad;
+    bad.type = sketch::ConstraintType::Horizontal;
+    bad.a = {curve, sketch::Role::Edge};
+    CHECK(sketch::addConstraint(t, bad) == sketch::AddStatus::Invalid);
+}
+
+namespace {
+
+// A w x h rectangle of joined lines, counter-clockwise from the origin.
+std::vector<int> rectangle(Sketch& s, double w, double h) {
+    const int l[4] = {s.addLine({0, 0}, {w, 0}), s.addLine({w, 0}, {w, h}), s.addLine({w, h}, {0, h}),
+                      s.addLine({0, h}, {0, 0})};
+    for (int i = 0; i < 4; ++i) {
+        REQUIRE(addConstraint(s, make(ConstraintType::Coincident, {l[i], Role::End}, {l[(i + 1) % 4], Role::Start})) ==
+                AddStatus::Added);
+    }
+    return {l[0], l[1], l[2], l[3]};
+}
+
+double profileArea(const Sketch& s, double u, double v) {
+    const auto profiles = kernel::buildProfiles(kernel::Plane::xy(), features::SketchFeature::profileCurves(s));
+    const int i = kernel::findProfile(kernel::Plane::xy(), profiles, u, v);
+    return i < 0 ? 0.0 : profiles[static_cast<std::size_t>(i)].area;
+}
+
+} // namespace
+
+TEST_CASE("Offset: a rectangle outwards, joined at its corners and driven by one value", "[sketch][offset]") {
+    Sketch s;
+    const auto lines = rectangle(s, 40, 20);
+    const auto chain = connectedChain(s, lines[2]);
+    REQUIRE(chain.size() == 4);
+    const auto created = offsetChain(s, chain, 5.0, Vec2{-10, -10}); // outside
+    REQUIRE(created.size() == 4);
+    // The band between the rectangle and its offset.
+    CHECK_THAT(profileArea(s, -2.5, 10), WithinAbs(50.0 * 30.0 - 40.0 * 20.0, 1e-6));
+    // Every Offset constraint shares one group and value.
+    int offsets = 0;
+    int group = -1;
+    for (const auto& c : s.constraints()) {
+        if (c.type == ConstraintType::Offset) {
+            ++offsets;
+            CHECK((group < 0 || c.group == group));
+            group = c.group;
+        }
+    }
+    CHECK(offsets == 4);
+    // Changing the group's value moves the whole offset (the original held in place).
+    for (int l : lines) {
+        Constraint fix = make(ConstraintType::Fix, {l, Role::Start});
+        fix.value = s.geometry(l).a.x;
+        fix.value2 = s.geometry(l).a.y;
+        REQUIRE(addConstraint(s, fix) == AddStatus::Added);
+    }
+    for (auto& c : s.constraints()) {
+        if (c.type == ConstraintType::Offset) {
+            c.value = 2.0;
+        }
+    }
+    REQUIRE(solve(s).converged);
+    CHECK_THAT(profileArea(s, -1.0, 10), WithinAbs(44.0 * 24.0 - 40.0 * 20.0, 1e-6));
+}
+
+TEST_CASE("Offset: inwards, and a slot keeps its round ends", "[sketch][offset]") {
+    Sketch s;
+    const auto lines = rectangle(s, 40, 20);
+    REQUIRE(offsetChain(s, connectedChain(s, lines[0]), 3.0, Vec2{20, 10}).size() == 4);
+    CHECK_THAT(profileArea(s, 20, 10), WithinAbs(34.0 * 14.0, 1e-6));
+
+    Sketch t;
+    const SlotShape slot = addSlot(t, {0, 0}, {30, 0}, 10.0);
+    const auto chain = connectedChain(t, slot.lines[0]);
+    REQUIRE(chain.size() == 4);
+    const auto created = offsetChain(t, chain, 2.0, Vec2{15, 20});
+    REQUIRE(created.size() == 4);
+    const double outer = 30.0 * 14.0 + std::numbers::pi * 49.0;
+    const double inner = 30.0 * 10.0 + std::numbers::pi * 25.0;
+    CHECK_THAT(profileArea(t, 15, 6), WithinAbs(outer - inner, 1e-4));
+}
+
+TEST_CASE("Offset: a circle", "[sketch][offset]") {
+    Sketch s;
+    const int c = s.addCircle({5, 5}, 10.0);
+    const auto created = offsetChain(s, connectedChain(s, c), 4.0, Vec2{5, 5});
+    REQUIRE(created.size() == 1);
+    CHECK_THAT(s.geometry(created[0]).radius(), WithinAbs(6.0, 1e-9));
+    CHECK(offsetChain(s, {c}, 12.0, Vec2{5, 5}).empty()); // would collapse
 }

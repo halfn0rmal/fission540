@@ -52,4 +52,19 @@ std::optional<int> filletCorner(Sketch& sketch, Ref endA, Ref endB, double radiu
 // mirrored pieces copied. Returns the new geometry.
 std::vector<int> mirror(Sketch& sketch, const std::vector<int>& geometries, int mirrorLine);
 
+// The connected chain of lines and arcs through `geom` (ends meeting within `tolerance`),
+// in order; a circle on its own is a chain of one.
+std::vector<int> connectedChain(const Sketch& sketch, int geom, double tolerance = 1e-6);
+
+// Fusion's sketch Offset: copies of a chain of lines, arcs and circles, `distance` to one
+// side (positive: left of the chain's direction, so outside a counter-clockwise loop;
+// `towards`, if given, picks the side it is on instead). Corners are re-joined, and the
+// copies are tied to the originals by Offset constraints sharing one new group, so one
+// dimension drives them all. Returns the new geometry (empty if the offset collapses).
+std::vector<int> offsetChain(Sketch& sketch, const std::vector<int>& chain, double distance,
+                             const std::optional<Vec2>& towards = std::nullopt);
+
+// Which side of the chain `p` is on: +1 left of its direction, -1 right.
+int chainSide(const Sketch& sketch, const std::vector<int>& chain, Vec2 p);
+
 } // namespace fission::sketch

@@ -3,6 +3,7 @@
 #include "fission/kernel/Primitives.h"
 #include "fission/kernel/Shape.h"
 
+#include <array>
 #include <optional>
 #include <vector>
 
@@ -36,6 +37,7 @@ struct PlanarCurve {
         Line,      // (x0, y0) -> (x1, y1)
         Circle,    // centre (cx, cy), radius r
         Arc,       // centre (cx, cy), radius r, counter-clockwise from (x0, y0) to (x1, y1)
+        Spline,    // smooth through `points` (u, v pairs); `closed` joins the last to the first
     };
     Kind kind = Kind::Line;
     double x0 = 0.0;
@@ -45,6 +47,8 @@ struct PlanarCurve {
     double cx = 0.0;
     double cy = 0.0;
     double r = 0.0;
+    std::vector<std::array<double, 2>> points;
+    bool closed = false;
 };
 
 // A closed region bounded by sketch curves, as Fusion offers them for extrusion: the

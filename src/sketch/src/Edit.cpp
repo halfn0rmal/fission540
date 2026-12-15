@@ -56,6 +56,7 @@ bool withinBounds(const Geometry& g, Vec2 p) {
         return s <= arcSweep(g) + slack || s >= kTwoPi - slack;
     }
     case GeomType::Point:
+    case GeomType::Spline: // splines are not cut (yet)
         return false;
     }
     return false;
@@ -63,6 +64,10 @@ bool withinBounds(const Geometry& g, Vec2 p) {
 
 // Unbounded intersections (lines infinite, arcs as full circles).
 std::vector<Vec2> rawIntersections(const Geometry& a, const Geometry& b) {
+    if (a.type == GeomType::Spline || b.type == GeomType::Spline || a.type == GeomType::Point ||
+        b.type == GeomType::Point) {
+        return {};
+    }
     if (a.type == GeomType::Line && b.type == GeomType::Line) {
         const Vec2 d1 = a.b - a.a;
         const Vec2 d2 = b.b - b.a;
@@ -130,6 +135,7 @@ double paramOf(const Geometry& g, Vec2 p) {
     case GeomType::Arc:
         return norm2pi(angleOf(g.c, p) - arcStart(g));
     case GeomType::Point:
+    case GeomType::Spline:
         break;
     }
     return 0.0;

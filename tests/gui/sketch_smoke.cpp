@@ -407,7 +407,16 @@ int main(int argc, char* argv[]) {
     click(at(-40, -30));
     hover(window->viewport(), at(-34, -30));
     typeValues({"12"});
-    trigger("Line"); // leave the polygon tool
+    // Offset the slot 2 mm outwards (typed), and a closed spline closed on its first point.
+    trigger("Offset");
+    click(at(-40, 33));
+    hover(window->viewport(), at(-40, 37));
+    typeValues({"2"});
+    trigger("Spline");
+    for (const auto& [x, y] : {std::pair{-60.0, 50.0}, {-45.0, 62.0}, {-28.0, 54.0}, {-42.0, 45.0}, {-60.0, 50.0}}) {
+        click(at(x, y));
+    }
+    trigger("Line"); // leave the spline tool
     window->viewport()->fitAll();
     screenshot("7b-sketch-tools");
     clickFinish();
@@ -422,9 +431,18 @@ int main(int argc, char* argv[]) {
                 slotArcs += near(g.radius(), 3.0, 1e-6) ? 1 : 0;
             }
         }
-        std::printf("sketch tools: %zu profiles (expected 3), fillet arcs %d (1), slot arcs %d (2)\n",
-                    tools.profiles().size(), filletArcs, slotArcs);
-        ok = ok && tools.profiles().size() == 3 && filletArcs == 1 && slotArcs == 2;
+        int splines = 0;
+        int offsets = 0;
+        for (const auto& g : tools.sketch().geometries()) {
+            splines += g.type == sketch::GeomType::Spline && g.closed ? 1 : 0;
+        }
+        for (const auto& c : tools.sketch().constraints()) {
+            offsets += c.type == sketch::ConstraintType::Offset ? 1 : 0;
+        }
+        std::printf("sketch tools: %zu profiles (expected 5), fillet arcs %d (1), slot arcs %d (2), closed splines %d "
+                    "(1), offset constraints %d (4)\n",
+                    tools.profiles().size(), filletArcs, slotArcs, splines, offsets);
+        ok = ok && tools.profiles().size() == 5 && filletArcs == 1 && slotArcs == 2 && splines == 1 && offsets == 4;
     }
 
     // Offset Plane 25 mm above XY, a sketch on it with two points, through-all holes down

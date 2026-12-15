@@ -56,11 +56,12 @@ using sketch::ConstraintType;
 using sketch::GeomType;
 using sketch::Role;
 
-constexpr Names<GeomType, 4> kGeomTypes{{{
+constexpr Names<GeomType, 5> kGeomTypes{{{
     {GeomType::Point, "point"},
     {GeomType::Line, "line"},
     {GeomType::Circle, "circle"},
     {GeomType::Arc, "arc"},
+    {GeomType::Spline, "spline"},
 }}};
 
 constexpr Names<Role, 4> kRoles{{{
@@ -70,7 +71,7 @@ constexpr Names<Role, 4> kRoles{{{
     {Role::Center, "center"},
 }}};
 
-constexpr Names<ConstraintType, 19> kConstraintTypes{{{
+constexpr Names<ConstraintType, 20> kConstraintTypes{{{
     {ConstraintType::Coincident, "coincident"},
     {ConstraintType::PointOnObject, "pointOnObject"},
     {ConstraintType::Horizontal, "horizontal"},
@@ -90,6 +91,7 @@ constexpr Names<ConstraintType, 19> kConstraintTypes{{{
     {ConstraintType::Radius, "radius"},
     {ConstraintType::Diameter, "diameter"},
     {ConstraintType::Angle, "angle"},
+    {ConstraintType::Offset, "offset"},
 }}};
 
 constexpr Names<features::BodyOperation, 4> kOperations{{{
@@ -215,6 +217,19 @@ Json writeSketch(const features::SketchFeature& f) {
             gj["a"] = vec2(g.a);
             gj["b"] = vec2(g.b);
             break;
+        case GeomType::Spline: {
+            gj["a"] = vec2(g.a);
+            gj["b"] = vec2(g.b);
+            Json fit = Json::array();
+            for (const sketch::Vec2& fp : g.fit) {
+                fit.push(vec2(fp));
+            }
+            gj["fit"] = fit;
+            if (g.closed) {
+                gj["closed"] = true;
+            }
+            break;
+        }
         }
         if (g.construction) {
             gj["construction"] = true;
@@ -245,6 +260,9 @@ Json writeSketch(const features::SketchFeature& f) {
         }
         if (!c.driving) {
             cj["driving"] = false;
+        }
+        if (c.group != 0) {
+            cj["group"] = c.group;
         }
         if (c.labelOffset.x != 0.0 || c.labelOffset.y != 0.0) {
             cj["labelOffset"] = vec2(c.labelOffset);
@@ -283,6 +301,12 @@ std::unique_ptr<core::Feature> readSketch(const std::string& id, const std::stri
             g.c = readVec2(gj.at("c"));
         }
         g.r = gj.number("r", 0.0);
+        if (gj.has("fit")) {
+            for (const Json& p : gj.at("fit").items()) {
+                g.fit.push_back(readVec2(p));
+            }
+        }
+        g.closed = gj.boolean("closed", false);
         g.construction = gj.boolean("construction", false);
         g.external = gj.boolean("external", false);
         s.addGeometry(g);
@@ -300,6 +324,7 @@ std::unique_ptr<core::Feature> readSketch(const std::string& id, const std::stri
         c.value = cj.number("value", 0.0);
         c.value2 = cj.number("value2", 0.0);
         c.driving = cj.boolean("driving", true);
+        c.group = cj.has("group") ? cj.at("group").integer() : 0;
         if (cj.has("labelOffset")) {
             c.labelOffset = readVec2(cj.at("labelOffset"));
         }

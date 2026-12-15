@@ -44,6 +44,8 @@ public:
         Slot,
         Fillet,
         Mirror,
+        Spline,
+        Offset,
     };
 
     SketchEditor(viewer::OcctViewport* viewport, QWidget* dialogParent, kernel::Plane plane,
@@ -83,6 +85,7 @@ private:
             Edge,
             Point,
             Constraint,
+            FitPoint, // a spline's fit point: ref is the spline, `constraint` the fit index
         };
         Kind kind = Kind::Edge;
         sketch::Ref ref;
@@ -106,6 +109,8 @@ private:
     void onMoved(QPointF uv, Qt::MouseButtons buttons, Qt::KeyboardModifiers modifiers);
     void onReleased(QPointF uv, Qt::MouseButton button, Qt::KeyboardModifiers modifiers);
     void onDoubleClicked(QPointF uv);
+    // Spline tool: makes the spline from the clicked points (closing it on the first).
+    void finishSpline(bool closed);
 
     void selectPress(sketch::Vec2 p, Qt::KeyboardModifiers modifiers);
     void dragTo(sketch::Vec2 p);
@@ -205,6 +210,9 @@ private:
     // Compound shapes and modify tools.
     int m_polygonSides = 6;
     std::optional<double> m_slotLength; // typed before the slot's second centre was placed
+    std::vector<int> m_offsetChain;     // Offset: the picked chain of curves
+    // Offset: how far the cursor (or the typed value) puts the copy, signed by side.
+    [[nodiscard]] double offsetDistance(sketch::Vec2 cursor) const;
     double m_filletRadius = 2.0;        // remembered between fillets, as in Fusion
     std::optional<std::pair<sketch::Ref, sketch::Ref>> m_filletCorner;
     std::vector<int> m_mirrorObjects;

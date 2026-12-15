@@ -37,6 +37,9 @@
 #include <gp_Trsf.hxx>
 
 #include <algorithm>
+#include <GeomAPI_Interpolate.hxx>
+#include <TColgp_HArray1OfPnt.hxx>
+
 #include <cmath>
 #include <map>
 #include <numbers>
@@ -77,6 +80,32 @@ TopoDS_Edge edgeFor(const Plane& plane, const PlanarCurve& c) {
             a1 += 2.0 * std::numbers::pi;
         }
         return BRepBuilderAPI_MakeEdge(circle, a0, a1).Edge();
+    }
+    case PlanarCurve::Kind::Spline: {
+        // Drop repeated points: the interpolation needs distinct ones.
+        std::vector<gp_Pnt> pts;
+        for (const auto& uv : c.points) {
+            const gp_Pnt p = toPnt(plane.toWorld(uv[0], uv[1]));
+            if (pts.empty() || pts.back().Distance(p) > kTolerance) {
+                pts.push_back(p);
+            }
+        }
+        if (c.closed && pts.size() > 1 && pts.back().Distance(pts.front()) < kTolerance) {
+            pts.pop_back();
+        }
+        if (pts.size() < (c.closed ? 3U : 2U)) {
+            return {};
+        }
+        Handle(TColgp_HArray1OfPnt) array = new TColgp_HArray1OfPnt(1, static_cast<int>(pts.size()));
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            array->SetValue(static_cast<int>(i) + 1, pts[i]);
+        }
+        GeomAPI_Interpolate interpolate(array, c.closed, kTolerance);
+        interpolate.Perform();
+        if (!interpolate.IsDone()) {
+            return {};
+        }
+        return BRepBuilderAPI_MakeEdge(interpolate.Curve()).Edge();
     }
     }
     return {};
@@ -451,6 +480,18 @@ double distanceTo(const PlanarCurve& c, double u, double v) {
             return std::abs(std::hypot(u - c.cx, v - c.cy) - c.r);
         }
         return std::min(std::hypot(u - c.x0, v - c.y0), std::hypot(u - c.x1, v - c.y1));
+    }
+    case PlanarCurve::Kind::Spline: {
+        double best = 1e300;
+        for (std::size_t i = 0; i + 1 < c.points.size(); ++i) {
+            PlanarCurve seg;
+            seg.x0 = c.points[i][0];
+            seg.y0 = c.points[i][1];
+            seg.x1 = c.points[i + 1][0];
+            seg.y1 = c.points[i + 1][1];
+            best = std::min(best, distanceTo(seg, u, v));
+        }
+        return best;
     }
     }
     return 1e300;

@@ -8,6 +8,60 @@ namespace fission::sketch {
 
 double length(Vec2 v) { return std::hypot(v.x, v.y); }
 
+std::vector<Vec2> Geometry::splinePoints() const {
+    std::vector<Vec2> pts{a};
+    pts.insert(pts.end(), fit.begin(), fit.end());
+    if (!closed) {
+        pts.push_back(b);
+    }
+    return pts;
+}
+
+std::vector<Vec2> sampleSpline(const std::vector<Vec2>& points, bool closed, int perSpan) {
+    const auto n = static_cast<int>(points.size());
+    if (n < 2) {
+        return points;
+    }
+    auto at = [&](int i) {
+        if (closed) {
+            return points[static_cast<std::size_t>(((i % n) + n) % n)];
+        }
+        // Open ends: mirror the neighbour so the curve starts and ends naturally.
+        if (i < 0) {
+            return points[0] * 2.0 - points[1];
+        }
+        if (i >= n) {
+            return points[static_cast<std::size_t>(n - 1)] * 2.0 - points[static_cast<std::size_t>(n - 2)];
+        }
+        return points[static_cast<std::size_t>(i)];
+    };
+    std::vector<Vec2> out;
+    const int spans = closed ? n : n - 1;
+    for (int i = 0; i < spans; ++i) {
+        const Vec2 p0 = at(i - 1);
+        const Vec2 p1 = at(i);
+        const Vec2 p2 = at(i + 1);
+        const Vec2 p3 = at(i + 2);
+        // Centripetal parametrisation: no cusps or loops between close points.
+        auto knot = [](double t, Vec2 x, Vec2 y) { return t + std::sqrt(std::max(length(y - x), 1e-12)); };
+        const double t0 = 0.0;
+        const double t1 = knot(t0, p0, p1);
+        const double t2 = knot(t1, p1, p2);
+        const double t3 = knot(t2, p2, p3);
+        for (int k = 0; k < perSpan; ++k) {
+            const double t = t1 + (t2 - t1) * k / perSpan;
+            const Vec2 a1 = p0 * ((t1 - t) / (t1 - t0)) + p1 * ((t - t0) / (t1 - t0));
+            const Vec2 a2 = p1 * ((t2 - t) / (t2 - t1)) + p2 * ((t - t1) / (t2 - t1));
+            const Vec2 a3 = p2 * ((t3 - t) / (t3 - t2)) + p3 * ((t - t2) / (t3 - t2));
+            const Vec2 b1 = a1 * ((t2 - t) / (t2 - t0)) + a2 * ((t - t0) / (t2 - t0));
+            const Vec2 b2 = a2 * ((t3 - t) / (t3 - t1)) + a3 * ((t - t1) / (t3 - t1));
+            out.push_back(b1 * ((t2 - t) / (t2 - t1)) + b2 * ((t - t1) / (t2 - t1)));
+        }
+    }
+    out.push_back(closed ? points.front() : points.back());
+    return out;
+}
+
 double Geometry::radius() const {
     switch (type) {
     case GeomType::Circle:
@@ -27,6 +81,7 @@ bool isDimension(ConstraintType type) {
     case ConstraintType::Radius:
     case ConstraintType::Diameter:
     case ConstraintType::Angle:
+    case ConstraintType::Offset:
         return true;
     default:
         return false;
@@ -46,6 +101,20 @@ const Geometry& Sketch::geometry(int index) const {
 }
 
 Geometry& Sketch::geometry(int index) { return m_geometries.at(static_cast<std::size_t>(index)); }
+
+int Sketch::addSpline(const std::vector<Vec2>& points, bool closed, bool construction) {
+    if (points.size() < (closed ? 3U : 2U)) {
+        throw std::invalid_argument("addSpline: too few points");
+    }
+    Geometry g;
+    g.type = GeomType::Spline;
+    g.closed = closed;
+    g.a = points.front();
+    g.b = closed ? points.front() : points.back();
+    g.fit.assign(points.begin() + 1, closed ? points.end() : points.end() - 1);
+    g.construction = construction;
+    return addGeometry(g);
+}
 
 int Sketch::addGeometry(const Geometry& geometry) {
     m_geometries.push_back(geometry);
@@ -170,6 +239,14 @@ Vec2 Sketch::point(Ref ref) const {
             return g.b;
         }
         return g.c;
+    case GeomType::Spline:
+        if (ref.role == Role::End) {
+            return g.b;
+        }
+        if (ref.role == Role::Edge && !g.fit.empty()) {
+            return g.fit[g.fit.size() / 2];
+        }
+        return g.a;
     }
     throw std::logic_error("Sketch::point: bad geometry");
 }
@@ -195,6 +272,16 @@ void Sketch::setPoint(Ref ref, Vec2 p) {
             g.c = p;
         }
         return;
+    case GeomType::Spline:
+        if (ref.role == Role::End && !g.closed) {
+            g.b = p;
+        } else {
+            g.a = p;
+            if (g.closed) {
+                g.b = p;
+            }
+        }
+        return;
     }
 }
 
@@ -208,6 +295,8 @@ std::vector<Role> Sketch::pointRoles(GeomType type) {
         return {Role::Center};
     case GeomType::Arc:
         return {Role::Center, Role::Start, Role::End};
+    case GeomType::Spline:
+        return {Role::Start, Role::End};
     }
     return {};
 }

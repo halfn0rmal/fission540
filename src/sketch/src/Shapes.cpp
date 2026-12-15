@@ -261,6 +261,13 @@ std::vector<int> mirror(Sketch& s, const std::vector<int>& geometries, int mirro
             swapped[g] = true;
             break;
         }
+        case GeomType::Spline:
+            m.a = reflect(m.a);
+            m.b = reflect(m.b);
+            for (Vec2& f : m.fit) {
+                f = reflect(f);
+            }
+            break;
         }
         const int copy = s.addGeometry(m);
         copyOf[g] = copy;
@@ -304,6 +311,311 @@ std::vector<int> mirror(Sketch& s, const std::vector<int>& geometries, int mirro
         }
         if (g.type == GeomType::Circle || g.type == GeomType::Arc) {
             tryAdd(s, make(ConstraintType::Equal, {orig, Role::Edge}, {copy, Role::Edge}));
+        }
+    }
+    return created;
+}
+
+} // namespace fission::sketch
+
+// ---------------------------------------------------------------------------
+// Offset
+
+namespace fission::sketch {
+namespace {
+
+bool isChainCurve(const Geometry& g) { return g.type == GeomType::Line || g.type == GeomType::Arc; }
+
+// A chain element walked from `entry` to `exit` (forward: from the geometry's start).
+struct Step {
+    int geom = -1;
+    bool forward = true;
+};
+
+std::vector<Step> orient(const Sketch& s, const std::vector<int>& chain, double tol) {
+    std::vector<Step> steps;
+    for (std::size_t i = 0; i < chain.size(); ++i) {
+        const Geometry& g = s.geometry(chain[i]);
+        bool forward = true;
+        if (i == 0) {
+            if (chain.size() > 1) {
+                const Geometry& next = s.geometry(chain[1]);
+                const bool endTouches = length(g.b - next.a) < tol || length(g.b - next.b) < tol;
+                forward = endTouches;
+            }
+        } else {
+            const Step& prev = steps.back();
+            const Geometry& pg = s.geometry(prev.geom);
+            const Vec2 exit = prev.forward ? pg.b : pg.a;
+            forward = length(g.a - exit) < tol;
+        }
+        steps.push_back({chain[i], forward});
+    }
+    return steps;
+}
+
+Vec2 unitOf(Vec2 v) {
+    const double l = length(v);
+    return l > 0.0 ? v * (1.0 / l) : Vec2{1.0, 0.0};
+}
+
+double crossOf(Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; }
+double dotOf(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y; }
+
+// Intersections of two unbounded offset curves (lines infinite, arcs as circles).
+std::vector<Vec2> meet(const Geometry& a, const Geometry& b) {
+    auto isLine = [](const Geometry& g) { return g.type == GeomType::Line; };
+    if (isLine(a) && isLine(b)) {
+        const Vec2 d1 = a.b - a.a;
+        const Vec2 d2 = b.b - b.a;
+        const double den = crossOf(d1, d2);
+        if (std::abs(den) < 1e-12 * length(d1) * length(d2)) {
+            return {};
+        }
+        return {a.a + d1 * (crossOf(b.a - a.a, d2) / den)};
+    }
+    if (isLine(a) || isLine(b)) {
+        const Geometry& line = isLine(a) ? a : b;
+        const Geometry& circ = isLine(a) ? b : a;
+        const Vec2 u = unitOf(line.b - line.a);
+        const Vec2 foot = line.a + u * dotOf(circ.c - line.a, u);
+        const double dist = length(circ.c - foot);
+        const double r = circ.radius();
+        if (dist > r) {
+            return {};
+        }
+        const double half = std::sqrt(r * r - dist * dist);
+        return {foot - u * half, foot + u * half};
+    }
+    const double r1 = a.radius();
+    const double r2 = b.radius();
+    const Vec2 d = b.c - a.c;
+    const double dist = length(d);
+    if (dist < 1e-12 || dist > r1 + r2 || dist < std::abs(r1 - r2)) {
+        return {};
+    }
+    const double along = (dist * dist + r1 * r1 - r2 * r2) / (2.0 * dist);
+    const double h = std::sqrt(std::max(0.0, r1 * r1 - along * along));
+    const Vec2 u = d * (1.0 / dist);
+    const Vec2 n{-u.y, u.x};
+    const Vec2 base = a.c + u * along;
+    return {base + n * h, base - n * h};
+}
+
+// Moves the entry (or exit) end of a stepped curve to `p` (on its curve).
+void setEnd(Geometry& g, bool forward, bool exit, Vec2 p) {
+    const bool atB = forward == exit;
+    (atB ? g.b : g.a) = p;
+}
+
+} // namespace
+
+std::vector<int> connectedChain(const Sketch& s, int geom, double tol) {
+    const Geometry& g0 = s.geometry(geom);
+    if (g0.type == GeomType::Circle || (g0.type == GeomType::Spline && g0.closed)) {
+        return {geom};
+    }
+    if (!isChainCurve(g0)) {
+        return {};
+    }
+    std::vector<int> chain{geom};
+    auto used = [&](int g) { return std::find(chain.begin(), chain.end(), g) != chain.end(); };
+    // Grows the chain from one free end.
+    auto grow = [&](Vec2 end, bool atBack) {
+        for (;;) {
+            int found = -1;
+            Vec2 next{};
+            for (int g = 0; g < s.geometryCount(); ++g) {
+                const Geometry& o = s.geometry(g);
+                if (used(g) || !isChainCurve(o) || o.construction != g0.construction) {
+                    continue;
+                }
+                if (length(o.a - end) < tol) {
+                    found = g;
+                    next = o.b;
+                } else if (length(o.b - end) < tol) {
+                    found = g;
+                    next = o.a;
+                }
+                if (found >= 0) {
+                    break;
+                }
+            }
+            if (found < 0) {
+                return;
+            }
+            if (atBack) {
+                chain.push_back(found);
+            } else {
+                chain.insert(chain.begin(), found);
+            }
+            end = next;
+        }
+    };
+    grow(g0.b, true);
+    // A closed loop has already come round to the start.
+    const auto steps = orient(s, chain, tol);
+    const Geometry& last = s.geometry(steps.back().geom);
+    const Vec2 exit = steps.back().forward ? last.b : last.a;
+    if (chain.size() > 1 && length(exit - g0.a) < tol) {
+        return chain;
+    }
+    grow(g0.a, false);
+    return chain;
+}
+
+int chainSide(const Sketch& s, const std::vector<int>& chain, Vec2 p) {
+    const auto steps = orient(s, chain, 1e-6);
+    double best = 1e300;
+    int side = 1;
+    for (const Step& st : steps) {
+        const Geometry& g = s.geometry(st.geom);
+        Vec2 q;
+        Vec2 t;
+        if (g.type == GeomType::Line) {
+            const Vec2 d = g.b - g.a;
+            const double l2 = dotOf(d, d);
+            const double k = l2 > 0.0 ? std::clamp(dotOf(p - g.a, d) / l2, 0.0, 1.0) : 0.0;
+            q = g.a + d * k;
+            t = st.forward ? d : d * -1.0;
+        } else if (g.type == GeomType::Arc || g.type == GeomType::Circle) {
+            const Vec2 radial = unitOf(p - g.c);
+            q = g.c + radial * g.radius();
+            t = Vec2{-radial.y, radial.x}; // counter-clockwise
+            if (!st.forward) {
+                t = t * -1.0;
+            }
+        } else {
+            continue;
+        }
+        const double dist = length(p - q);
+        if (dist < best) {
+            best = dist;
+            side = crossOf(t, p - q) >= 0.0 ? 1 : -1;
+        }
+    }
+    return side;
+}
+
+std::vector<int> offsetChain(Sketch& s, const std::vector<int>& chain, double distance,
+                             const std::optional<Vec2>& towards) {
+    constexpr double tol = 1e-6;
+    if (chain.empty() || std::abs(distance) < 1e-9) {
+        return {};
+    }
+    const int side = towards ? chainSide(s, chain, *towards) : (distance > 0.0 ? 1 : -1);
+    const double d = std::abs(distance);
+    const auto steps = orient(s, chain, tol);
+
+    // 1. Each curve moved `d` to the chosen side of the walking direction.
+    std::vector<Geometry> copies;
+    std::vector<double> sides; // value2 of each Offset constraint
+    for (const Step& st : steps) {
+        Geometry g = s.geometry(st.geom);
+        g.external = false;
+        if (g.type == GeomType::Line) {
+            const Vec2 dir = unitOf(st.forward ? g.b - g.a : g.a - g.b);
+            const Vec2 shift = Vec2{-dir.y, dir.x} * (side * d);
+            g.a = g.a + shift;
+            g.b = g.b + shift;
+            sides.push_back(st.forward ? side : -side);
+        } else if (g.type == GeomType::Arc || g.type == GeomType::Circle) {
+            // Left of a counter-clockwise walk is towards the centre.
+            const double r = g.radius();
+            const double change = (st.forward ? -side : side) * d;
+            const double r2 = r + change;
+            if (r2 < 1e-6) {
+                return {}; // the offset collapses the curve
+            }
+            if (g.type == GeomType::Circle) {
+                g.r = r2;
+            } else {
+                g.a = g.c + unitOf(g.a - g.c) * r2;
+                g.b = g.c + unitOf(g.b - g.c) * r2;
+            }
+            sides.push_back(change > 0.0 ? 1.0 : -1.0);
+        } else {
+            return {};
+        }
+        copies.push_back(g);
+    }
+
+    // 2. Re-join corners where the offsets no longer meet.
+    const Geometry& lastOrig = s.geometry(steps.back().geom);
+    const Geometry& firstOrig = s.geometry(steps.front().geom);
+    const bool closed = steps.size() > 1 && length((steps.back().forward ? lastOrig.b : lastOrig.a) -
+                                                   (steps.front().forward ? firstOrig.a : firstOrig.b)) < tol;
+    const std::size_t joints = closed ? steps.size() : steps.size() - 1;
+    auto exitOf = [&](std::size_t i) { return steps[i].forward ? copies[i].b : copies[i].a; };
+    auto entryOf = [&](std::size_t i) { return steps[i].forward ? copies[i].a : copies[i].b; };
+    std::vector<std::pair<std::size_t, std::size_t>> gaps;
+    for (std::size_t i = 0; i < joints && copies.size() > 1; ++i) {
+        const std::size_t j = (i + 1) % steps.size();
+        const Vec2 e = exitOf(i);
+        const Vec2 n = entryOf(j);
+        if (length(e - n) < tol) {
+            continue; // smooth joint: the offsets still meet
+        }
+        const Vec2 mid = (e + n) * 0.5;
+        const auto points = meet(copies[i], copies[j]);
+        if (points.empty()) {
+            gaps.emplace_back(i, j);
+            continue;
+        }
+        Vec2 x = points.front();
+        for (const Vec2& q : points) {
+            if (length(q - mid) < length(x - mid)) {
+                x = q;
+            }
+        }
+        setEnd(copies[i], steps[i].forward, true, x);
+        setEnd(copies[j], steps[j].forward, false, x);
+    }
+    for (const Geometry& g : copies) {
+        if (g.type == GeomType::Line && length(g.b - g.a) < 1e-6) {
+            return {}; // the offset swallowed a line
+        }
+    }
+
+    // 3. Add the copies, joined, and tie them to the originals.
+    std::vector<int> created;
+    for (const Geometry& g : copies) {
+        created.push_back(s.addGeometry(g));
+    }
+    for (const auto& [i, j] : gaps) {
+        // The offsets do not meet: bridge the gap with a line.
+        const int bridge = s.addLine(exitOf(i), entryOf(j), copies[i].construction);
+        tryAdd(s, make(ConstraintType::Coincident, {created[i], steps[i].forward ? Role::End : Role::Start},
+                       {bridge, Role::Start}));
+        tryAdd(s, make(ConstraintType::Coincident, {bridge, Role::End},
+                       {created[j], steps[j].forward ? Role::Start : Role::End}));
+        created.push_back(bridge);
+    }
+    for (std::size_t i = 0; i < joints && copies.size() > 1; ++i) {
+        const std::size_t j = (i + 1) % steps.size();
+        if (std::any_of(gaps.begin(), gaps.end(), [&](const auto& g) { return g.first == i; })) {
+            continue;
+        }
+        tryAdd(s, make(ConstraintType::Coincident, {created[i], steps[i].forward ? Role::End : Role::Start},
+                       {created[j], steps[j].forward ? Role::Start : Role::End}));
+    }
+    int group = 0;
+    for (const Constraint& c : s.constraints()) {
+        group = std::max(group, c.group);
+    }
+    ++group;
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const GeomType t = copies[i].type;
+        if (t == GeomType::Arc || t == GeomType::Circle) {
+            tryAdd(s, make(ConstraintType::Concentric, {steps[i].geom, Role::Edge}, {created[i], Role::Edge}));
+        }
+        Constraint off = make(ConstraintType::Offset, {steps[i].geom, Role::Edge}, {created[i], Role::Edge});
+        off.value = d;
+        off.value2 = sides[i];
+        off.group = group;
+        if (addConstraint(s, off) != AddStatus::Added) {
+            off.driving = false; // already fixed by the joints: keep it as a reference
+            addConstraint(s, off);
         }
     }
     return created;

@@ -109,6 +109,8 @@ template <class T> P<T> pointOf(const Local<T>& g, Role role) {
         return g.c;
     case GeomType::Arc:
         return role == Role::Start ? g.a : (role == Role::End ? g.b : g.c);
+    case GeomType::Spline:
+        return role == Role::End ? g.b : g.a;
     }
     return g.a;
 }
@@ -123,6 +125,8 @@ int parameterCount(GeomType type) {
         return 3;
     case GeomType::Arc:
         return 6;
+    case GeomType::Spline:
+        return 4; // its ends; the fit points are not solved for
     }
     return 0;
 }
@@ -138,6 +142,8 @@ std::array<double*, 6> parameterPointers(Geometry& g) {
         return {&g.c.x, &g.c.y, &g.r, nullptr, nullptr, nullptr};
     case GeomType::Arc:
         return {&g.c.x, &g.c.y, &g.a.x, &g.a.y, &g.b.x, &g.b.y};
+    case GeomType::Spline:
+        return {&g.a.x, &g.a.y, &g.b.x, &g.b.y, nullptr, nullptr};
     }
     return {};
 }
@@ -150,6 +156,7 @@ template <class T> Local<T> fromParams(GeomType type, const T* p) {
         g.a = {p[0], p[1]};
         break;
     case GeomType::Line:
+    case GeomType::Spline:
         g.a = {p[0], p[1]};
         g.b = {p[2], p[3]};
         break;
@@ -318,6 +325,19 @@ int residuals(const Constraint& k, const Local<T>* A, const Local<T>* B, const L
     case CT::Radius:
         out[0] = A->r - T(k.value);
         return 1;
+    case CT::Offset: {
+        if (A->type == GeomType::Line) {
+            // Both ends of B at the offset from line A (so B is parallel to it).
+            const P<T> d = A->b - A->a;
+            out[0] = T(k.value2) * cross(d, B->a - A->a) / len(d) - T(k.value);
+            out[1] = T(k.value2) * cross(d, B->b - A->a) / len(d) - T(k.value);
+            return 2;
+        }
+        // Circles and arcs: the radius changes by the offset (a Concentric holds the centre).
+        out[0] = T(k.value2) * (B->r - A->r) - T(k.value);
+        out[1] = T(0.0);
+        return 2;
+    }
     case CT::Diameter:
         out[0] = A->r * T(2.0) - T(k.value);
         return 1;
@@ -489,6 +509,12 @@ public:
         for (std::size_t i = 0; i < m_params.size(); ++i) {
             *m_params[i] = x[i];
         }
+        // A closed spline's end is its start.
+        for (Geometry& g : m_sketch.geometries()) {
+            if (g.type == GeomType::Spline && g.closed) {
+                g.b = g.a;
+            }
+        }
     }
 
     // Residuals, and the Jacobian if `jacobian` is given. Returns the residual vector.
@@ -589,6 +615,7 @@ private:
         case ConstraintType::Collinear:
         case ConstraintType::Symmetric:
         case ConstraintType::Fix:
+        case ConstraintType::Offset:
             return 2;
         default:
             return 1;
@@ -812,6 +839,10 @@ bool isValid(const Sketch& s, const Constraint& c) {
     case CT::Radius:
     case CT::Diameter:
         return isEdge(s, c.a, false, true) && noB && noC;
+    case CT::Offset:
+        return ((isEdge(s, c.a, true, false) && isEdge(s, c.b, true, false)) ||
+                (isEdge(s, c.a, false, true) && isEdge(s, c.b, false, true))) &&
+               c.a.geom != c.b.geom && noC;
     }
     return false;
 }

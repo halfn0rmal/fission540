@@ -35,6 +35,13 @@ kernel::PlanarCurve SketchFeature::toPlanarCurve(const sketch::Geometry& g) {
         c.x1 = g.b.x;
         c.y1 = g.b.y;
         break;
+    case sketch::GeomType::Spline:
+        c.kind = kernel::PlanarCurve::Kind::Spline;
+        c.closed = g.closed;
+        for (const sketch::Vec2& p : g.splinePoints()) {
+            c.points.push_back({p.x, p.y});
+        }
+        break;
     case sketch::GeomType::Point:
         break;
     }

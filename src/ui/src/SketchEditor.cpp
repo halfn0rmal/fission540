@@ -86,6 +86,23 @@ Vec2 nearestOnEdge(const sketch::Geometry& g, Vec2 p) {
         }
         return sketch::length(p - g.a) < sketch::length(p - g.b) ? g.a : g.b;
     }
+    case GeomType::Spline: {
+        const auto pts = sketch::sampleSpline(g.splinePoints(), g.closed);
+        Vec2 best = g.a;
+        double bestDist = 1e300;
+        for (std::size_t i = 0; i + 1 < pts.size(); ++i) {
+            const Vec2 d = pts[i + 1] - pts[i];
+            const double l2 = dot(d, d);
+            const double t = l2 > 0.0 ? std::clamp(dot(p - pts[i], d) / l2, 0.0, 1.0) : 0.0;
+            const Vec2 q = pts[i] + d * t;
+            const double dist = sketch::length(q - p);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = q;
+            }
+        }
+        return best;
+    }
     case GeomType::Point:
         return g.a;
     }
@@ -176,6 +193,13 @@ QString toolHint(SketchEditor::Tool tool, std::size_t clicks) {
     case T::Polygon:
         return clicks == 0 ? QObject::tr("Polygon: click the centre")
                            : QObject::tr("Polygon: click a corner, or type the diameter (Tab: number of sides) and Enter");
+    case T::Offset:
+        return clicks == 0 ? QObject::tr("Offset: click a curve (its connected chain is offset)")
+                           : QObject::tr("Offset: click to place, or type the distance and Enter");
+    case T::Spline:
+        return clicks == 0 ? QObject::tr("Spline: click the points it passes through")
+               : clicks < 2 ? QObject::tr("Spline: click the next point")
+                            : QObject::tr("Spline: click more points; Enter or double-click finishes, the first point closes it");
     case T::Slot:
         return clicks == 0   ? QObject::tr("Slot: click the first centre")
                : clicks == 1 ? QObject::tr("Slot: click the second centre, or type the length and Enter")
@@ -232,6 +256,7 @@ void SketchEditor::setTool(Tool tool) {
         m_fields.clear();
     }
     m_slotLength.reset();
+    m_offsetChain.clear();
     m_tool = tool;
     m_clicks.clear();
     clearDimensionState();
@@ -362,6 +387,19 @@ std::optional<SketchEditor::Item> SketchEditor::hitTest(Vec2 p) const {
             }
         }
     }
+    for (int g = 0; g < m_sketch.geometryCount(); ++g) {
+        const sketch::Geometry& geo = m_sketch.geometry(g);
+        if (geo.type != GeomType::Spline || geo.external) {
+            continue;
+        }
+        for (std::size_t i = 0; i < geo.fit.size(); ++i) {
+            const double d = sketch::length(geo.fit[i] - p);
+            if (d < bestDist) {
+                bestDist = d;
+                best = Item{Item::Kind::FitPoint, {g, Role::Edge}, static_cast<int>(i)};
+            }
+        }
+    }
     if (best) {
         return best;
     }
@@ -398,7 +436,9 @@ SketchEditor::Snap SketchEditor::snap(Vec2 p) const {
     if (!hit || hit->kind == Item::Kind::Constraint) {
         return s;
     }
-    if (hit->kind == Item::Kind::Point) {
+    if (hit->kind == Item::Kind::FitPoint) {
+        s.pos = m_sketch.geometry(hit->ref.geom).fit[static_cast<std::size_t>(hit->constraint)];
+    } else if (hit->kind == Item::Kind::Point) {
         s.pos = m_sketch.point(hit->ref);
         s.point = hit->ref;
     } else {
@@ -547,6 +587,8 @@ void SketchEditor::projectClick(Vec2 p) {
             return close(a.c, b.c) && std::abs(a.r - b.r) < tol;
         case GeomType::Arc:
             return close(a.c, b.c) && close(a.a, b.a) && close(a.b, b.b);
+        case GeomType::Spline:
+            return close(a.a, b.a) && close(a.b, b.b) && a.fit.size() == b.fit.size();
         case GeomType::Point:
             return close(a.a, b.a);
         }
@@ -573,6 +615,19 @@ void SketchEditor::projectClick(Vec2 p) {
             g.a = {c.x0, c.y0};
             g.b = {c.x1, c.y1};
             break;
+        case kernel::PlanarCurve::Kind::Spline: {
+            if (c.points.size() < 2) {
+                continue;
+            }
+            g.type = GeomType::Spline;
+            g.closed = c.closed;
+            g.a = {c.points.front()[0], c.points.front()[1]};
+            g.b = c.closed ? g.a : Vec2{c.points.back()[0], c.points.back()[1]};
+            for (std::size_t i = 1; i + (c.closed ? 0 : 1) < c.points.size(); ++i) {
+                g.fit.push_back({c.points[i][0], c.points[i][1]});
+            }
+            break;
+        }
         }
         g.external = true;
         const bool exists = std::any_of(m_sketch.geometries().begin(), m_sketch.geometries().end(),
@@ -642,7 +697,41 @@ void SketchEditor::onReleased(QPointF /*uv*/, Qt::MouseButton button, Qt::Keyboa
     m_dragItem.reset();
 }
 
+double SketchEditor::offsetDistance(Vec2 cursor) const {
+    const int side = sketch::chainSide(m_sketch, m_offsetChain, cursor);
+    if (const auto typed = fieldValue(0)) {
+        return side * std::abs(*typed);
+    }
+    double best = 1e300;
+    for (int g : m_offsetChain) {
+        best = std::min(best, sketch::length(nearestOnEdge(m_sketch.geometry(g), cursor) - cursor));
+    }
+    return side * best;
+}
+
+void SketchEditor::finishSpline(bool closed) {
+    if (m_clicks.size() < (closed ? 3U : 2U)) {
+        return;
+    }
+    std::vector<Vec2> points;
+    for (const Snap& c : m_clicks) {
+        points.push_back(c.pos);
+    }
+    pushUndo();
+    const int g = m_sketch.addSpline(points, closed);
+    constrainToSnap({g, Role::Start}, m_clicks.front());
+    if (!closed) {
+        constrainToSnap({g, Role::End}, m_clicks.back());
+    }
+    m_clicks.clear();
+    sketchChanged();
+}
+
 void SketchEditor::onDoubleClicked(QPointF uv) {
+    if (m_tool == Tool::Spline) {
+        finishSpline(false);
+        return;
+    }
     const auto hit = hitTest({uv.x(), uv.y()});
     if (hit && hit->kind == Item::Kind::Constraint &&
         sketch::isDimension(m_sketch.constraints()[static_cast<std::size_t>(hit->constraint)].type)) {
@@ -689,6 +778,13 @@ void SketchEditor::dragTo(Vec2 p) {
         targets.push_back(c);
     };
     const sketch::Geometry& g = trial.geometry(item.ref.geom);
+    if (item.kind == Item::Kind::FitPoint) {
+        // Fit points are not solved for: they go where they are dragged.
+        trial.geometry(item.ref.geom).fit[static_cast<std::size_t>(item.constraint)] = p;
+        m_sketch = std::move(trial);
+        refresh();
+        return;
+    }
     if (item.kind == Item::Kind::Point) {
         pull(item.ref, p);
     } else if (g.type == GeomType::Line) {
@@ -706,6 +802,16 @@ void SketchEditor::dragTo(Vec2 p) {
         pull({item.ref.geom, Role::Center}, g.c + delta);
         pull({item.ref.geom, Role::Start}, g.a + delta);
         pull({item.ref.geom, Role::End}, g.b + delta);
+    } else if (g.type == GeomType::Spline) {
+        // The whole curve moves: its ends through the solver, the fit points with them.
+        const Vec2 delta = p - m_dragStart;
+        pull({item.ref.geom, Role::Start}, g.a + delta);
+        if (!g.closed) {
+            pull({item.ref.geom, Role::End}, g.b + delta);
+        }
+        for (Vec2& f : trial.geometry(item.ref.geom).fit) {
+            f = f + delta;
+        }
     }
     if (sketch::drag(trial, targets)) {
         m_sketch = std::move(trial);
@@ -940,6 +1046,59 @@ void SketchEditor::drawClick(Vec2 p, bool typed) {
         sketchChanged();
         return;
     }
+    case Tool::Offset: {
+        if (m_clicks.empty()) {
+            const auto hit = hitTest(p);
+            if (!hit || hit->kind != Item::Kind::Edge) {
+                return;
+            }
+            m_offsetChain = sketch::connectedChain(m_sketch, hit->ref.geom);
+            if (m_offsetChain.empty()) {
+                emit statusChanged(tr("Offset works on lines, arcs and circles"));
+                return;
+            }
+            m_selection.clear();
+            for (int g : m_offsetChain) {
+                m_selection.push_back(Item{Item::Kind::Edge, {g, Role::Edge}, -1});
+            }
+            m_clicks.push_back(s);
+            resetFields();
+            refresh();
+            refreshPreview();
+            updateStatus();
+            return;
+        }
+        const double distance = offsetDistance(m_cursor);
+        if (std::abs(distance) < 2.0 * pixel()) {
+            return;
+        }
+        pushUndo();
+        if (sketch::offsetChain(m_sketch, m_offsetChain, distance).empty()) {
+            m_undo.pop_back();
+            emit statusChanged(tr("That offset does not fit; try a smaller distance"));
+            return;
+        }
+        m_offsetChain.clear();
+        m_selection.clear();
+        m_clicks.clear();
+        resetFields();
+        sketchChanged();
+        return;
+    }
+    case Tool::Spline: {
+        // Clicking the first point again (with three or more) closes the curve.
+        if (m_clicks.size() >= 3 && sketch::length(s.pos - m_clicks.front().pos) < kPointPickPx * pixel()) {
+            finishSpline(true);
+            return;
+        }
+        if (!m_clicks.empty() && sketch::length(s.pos - m_clicks.back().pos) < 2.0 * pixel()) {
+            return; // the second press of a double-click
+        }
+        m_clicks.push_back(s);
+        refreshPreview();
+        updateStatus();
+        return;
+    }
     case Tool::Slot: {
         if (m_clicks.empty()) {
             m_clicks.push_back(s);
@@ -1122,6 +1281,9 @@ void SketchEditor::resetFields() {
     case Tool::Slot:
         m_fields = {{m_clicks.size() == 1 ? tr("Length") : tr("Width"), {}, false}};
         break;
+    case Tool::Offset:
+        m_fields = {{tr("Distance"), {}, false}};
+        break;
     default:
         break;
     }
@@ -1235,6 +1397,10 @@ void SketchEditor::addTypedDimension(ConstraintType type, Ref a, double value) {
 }
 
 bool SketchEditor::handleKey(int key, const QString& text) {
+    if (m_tool == Tool::Spline && (key == Qt::Key_Return || key == Qt::Key_Enter)) {
+        finishSpline(false);
+        return true;
+    }
     if (m_tool == Tool::Mirror && (key == Qt::Key_Return || key == Qt::Key_Enter)) {
         if (!m_mirrorObjects.empty()) {
             m_mirrorPickLine = true;
@@ -1538,6 +1704,16 @@ void SketchEditor::commitDimension() {
             sketch::Sketch trial = m_sketch;
             Constraint& edited = trial.constraints()[static_cast<std::size_t>(index)];
             edited.value = storedValue(edited.type, *typed, edited.value);
+            if (edited.group != 0) {
+                // An offset's one dimension drives its whole group.
+                const int group = edited.group;
+                const double v = edited.value;
+                for (Constraint& other : trial.constraints()) {
+                    if (other.group == group && other.driving) {
+                        other.value = v;
+                    }
+                }
+            }
             if (!sketch::solve(trial).converged) {
                 emit statusChanged(tr("The sketch cannot be solved with that value; type another or press Esc"));
                 return;
@@ -1628,6 +1804,15 @@ Vec2 SketchEditor::dimensionAnchor(const Constraint& c) const {
         }
         return corner + normalised(da + db) * (30.0 * px);
     }
+    case ConstraintType::Offset: {
+        const sketch::Geometry& gb = m_sketch.geometry(c.b.geom);
+        if (ga.type == GeomType::Line) {
+            const Vec2 q = (gb.a + gb.b) * 0.5;
+            return (q + nearestOnEdge(ga, q)) * 0.5;
+        }
+        const Vec2 dir{std::sqrt(0.5), std::sqrt(0.5)};
+        return ga.c + dir * ((ga.radius() + gb.radius()) * 0.5);
+    }
     default:
         return ga.a;
     }
@@ -1707,6 +1892,21 @@ void SketchEditor::addDimensionLines(const Constraint& c, Vec2 label, const QCol
             linear(p, q, q - p);
         }
         break;
+    case ConstraintType::Offset: {
+        const sketch::Geometry& gb = m_sketch.geometry(c.b.geom);
+        if (ga.type == GeomType::Line) {
+            const Vec2 q = (gb.a + gb.b) * 0.5;
+            const Vec2 d = normalised(ga.b - ga.a);
+            const Vec2 foot = ga.a + d * dot(q - ga.a, d);
+            if (sketch::length(foot - q) > 1e-9) {
+                linear(foot, q, q - foot);
+            }
+        } else {
+            const Vec2 dir = normalised(label - ga.c);
+            linear(ga.c + dir * ga.radius(), ga.c + dir * gb.radius(), dir);
+        }
+        break;
+    }
     case ConstraintType::DistanceX:
     case ConstraintType::DistanceY: {
         const Vec2 p = c.b.valid() ? m_sketch.point(c.a) : ga.a;
@@ -1901,18 +2101,30 @@ void SketchEditor::toggleConstruction() {
 void SketchEditor::deleteSelection() {
     std::vector<int> geoms;
     std::vector<int> constraints;
+    std::vector<std::pair<int, int>> fits; // (spline, fit index)
     for (const Item& item : m_selection) {
         if (item.kind == Item::Kind::Constraint) {
             constraints.push_back(item.constraint);
+        } else if (item.kind == Item::Kind::FitPoint) {
+            fits.emplace_back(item.ref.geom, item.constraint);
         } else if (item.kind == Item::Kind::Edge ||
                    m_sketch.geometry(item.ref.geom).type == GeomType::Point) {
             geoms.push_back(item.ref.geom);
         }
     }
-    if (geoms.empty() && constraints.empty()) {
+    if (geoms.empty() && constraints.empty() && fits.empty()) {
         return;
     }
     pushUndo();
+    // Fit points come out of their splines, highest index first, while each spline keeps
+    // enough points to stay a curve.
+    std::sort(fits.begin(), fits.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
+    for (const auto& [g, i] : fits) {
+        sketch::Geometry& geo = m_sketch.geometry(g);
+        if (i < static_cast<int>(geo.fit.size()) && geo.fit.size() > (geo.closed ? 2U : 0U)) {
+            geo.fit.erase(geo.fit.begin() + i);
+        }
+    }
     m_sketch.removeConstraints(constraints);
     m_sketch.removeGeometries(geoms);
     m_selection.clear();
@@ -1950,7 +2162,19 @@ void SketchEditor::refresh() {
             edge.style.lineWidth = isSelected(self) || (m_hover && *m_hover == self) ? 3.0 : 2.0;
             items.push_back(edge);
         }
+        for (std::size_t i = 0; geo.type == GeomType::Spline && i < geo.fit.size(); ++i) {
+            const Item self{Item::Kind::FitPoint, {g, Role::Edge}, static_cast<int>(i)};
+            const bool hot = isSelected(self) || (m_hover && *m_hover == self);
+            DisplayItem dot;
+            dot.shape = kernel::makeVertex(world(geo.fit[i]));
+            dot.style.color = hot ? kSelected : base;
+            dot.style.pointSize = hot ? 3.5 : 2.0;
+            items.push_back(dot);
+        }
         for (Role role : sketch::Sketch::pointRoles(geo.type)) {
+            if (geo.type == GeomType::Spline && geo.closed && role == Role::End) {
+                continue;
+            }
             const Ref r{g, role};
             DisplayItem dot;
             dot.shape = kernel::makeVertex(world(m_sketch.point(r)));
@@ -1974,6 +2198,10 @@ void SketchEditor::refresh() {
         if (sketch::isDimension(c.type)) {
             if (static_cast<int>(i) == m_dimensionEdit) {
                 continue; // drawn as its edit box instead
+            }
+            if (c.group != 0 && std::any_of(cs.begin(), cs.begin() + static_cast<std::ptrdiff_t>(i),
+                                            [&](const Constraint& o) { return o.group == c.group; })) {
+                continue; // a group shows one dimension
             }
             at = dimensionLabel(c);
             text = dimensionText(c, c.driving ? c.value : sketch::measure(m_sketch, c));
@@ -2166,6 +2394,34 @@ void SketchEditor::refreshPreview() {
                 field(0, 2.0 * r, " mm", a + Vec2{0.0, r + 20.0 * px});
                 field(1, sides, QString(), a - Vec2{0.0, r + 20.0 * px});
             }
+            break;
+        }
+        case Tool::Offset: {
+            const double distance = offsetDistance(m_cursor);
+            sketch::Sketch temp = m_sketch;
+            const auto created = sketch::offsetChain(temp, m_offsetChain, distance);
+            for (int g : created) {
+                add(features::SketchFeature::toPlanarCurve(temp.geometry(g)));
+            }
+            field(0, std::abs(distance), " mm", m_cursor + Vec2{0.0, 18.0 * px});
+            break;
+        }
+        case Tool::Spline: {
+            std::vector<Vec2> pts;
+            for (const Snap& c : m_clicks) {
+                pts.push_back(c.pos);
+            }
+            const bool closing = m_clicks.size() >= 3 && sketch::length(s.pos - a) < kPointPickPx * px;
+            if (!closing) {
+                pts.push_back(s.pos);
+            }
+            kernel::PlanarCurve c;
+            c.kind = kernel::PlanarCurve::Kind::Spline;
+            c.closed = closing;
+            for (const Vec2& q : pts) {
+                c.points.push_back({q.x, q.y});
+            }
+            add(c);
             break;
         }
         case Tool::Slot: {

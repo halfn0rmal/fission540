@@ -15,11 +15,16 @@ inline Vec2 operator-(Vec2 a, Vec2 b) { return {a.x - b.x, a.y - b.y}; }
 inline Vec2 operator*(Vec2 a, double s) { return {a.x * s, a.y * s}; }
 double length(Vec2 v);
 
+// Points along a smooth curve through `points` (centripetal Catmull-Rom; closed wraps
+// around), `perSpan` per gap between neighbours. For drawing and picking.
+std::vector<Vec2> sampleSpline(const std::vector<Vec2>& points, bool closed, int perSpan = 16);
+
 enum class GeomType {
     Point,
     Line,
     Circle,
     Arc,
+    Spline,
 };
 
 // Which part of a geometry a constraint refers to: the curve itself, or one of its points.
@@ -35,10 +40,15 @@ struct Geometry {
     GeomType type = GeomType::Point;
     // Point: a.  Line: from a to b.  Circle: centre c, radius r.
     // Arc: centre c, counter-clockwise from a to b; the solver keeps |a - c| == |b - c|.
+    // Spline: a smooth curve from a through the `fit` points to b; closed, it runs from a
+    // through `fit` back to a (b is kept equal to a). Only a and b take constraints; the
+    // fit points stay where they are put, as Fusion's do until constrained.
     Vec2 a;
     Vec2 b;
     Vec2 c;
     double r = 0.0;
+    std::vector<Vec2> fit;
+    bool closed = false;
     // Construction geometry is drawn dashed and never forms profiles.
     bool construction = false;
     // External geometry (the origin, projected model edges) is fixed: the solver never
@@ -46,6 +56,8 @@ struct Geometry {
     bool external = false;
 
     [[nodiscard]] double radius() const; // Circle: r; Arc: |a - c|
+    // Spline: every point it passes through, in order (a, fit..., then b if open).
+    [[nodiscard]] std::vector<Vec2> splinePoints() const;
 };
 
 struct Ref {
@@ -78,6 +90,7 @@ enum class ConstraintType {
     Radius,    // a: circle / arc
     Diameter,  // a: circle / arc
     Angle,     // a, b: lines; counter-clockwise from a to b
+    Offset,    // a: original line / circle / arc, b: its offset copy, `value` apart on side value2
 };
 
 bool isDimension(ConstraintType type);
@@ -95,6 +108,9 @@ struct Constraint {
     bool driving = true;
     // Where the UI draws a dimension, relative to its default position.
     Vec2 labelOffset;
+    // Offset constraints made together share a group (non-zero) and one value; the UI
+    // shows the first of a group and edits them all.
+    int group = 0;
 };
 
 // A sketch: geometry, and the constraints that tie it together. Plain value type,
@@ -119,6 +135,8 @@ public:
     // Counter-clockwise arc around `centre` from `start` to `end`. `end` is moved onto
     // the circle through `start`.
     int addArc(Vec2 centre, Vec2 start, Vec2 end, bool construction = false);
+    // A spline through `points` (at least two; three for a closed one).
+    int addSpline(const std::vector<Vec2>& points, bool closed = false, bool construction = false);
     int addGeometry(const Geometry& geometry);
 
     // Appends without checking; see solver.h for checked addition.
