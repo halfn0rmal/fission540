@@ -45,6 +45,8 @@ public:
     void setMessage(const QString& message);
     // Places the panel at the top right of `area` (global coordinates) and shows it.
     void showBeside(const QRect& area);
+    // Grows to fit longer text, keeping its right edge where it was.
+    void refit();
 
 signals:
     void changed();

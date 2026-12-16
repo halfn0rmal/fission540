@@ -30,6 +30,18 @@ Closest closest(const Shape& a, const Shape& b);
 // straight edge and a flat face; nothing for other pairs.
 std::optional<double> angleBetween(const Shape& a, const Shape& b);
 
+// Fusion's Properties: size and balance of a body (mm, mm2, mm3).
+struct MassProperties {
+    double volume = 0.0;
+    double area = 0.0;
+    Point3 centre{};   // centre of mass, for uniform density
+    Point3 boxMin{};   // axis-aligned bounding box
+    Point3 boxMax{};
+    // Principal moments of inertia per unit density (mm5), smallest first.
+    double moments[3] = {0.0, 0.0, 0.0};
+};
+MassProperties massProperties(const Shape& shape);
+
 // True if the shape passes OCCT topology/geometry checks.
 bool isValid(const Shape& shape);
 

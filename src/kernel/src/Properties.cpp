@@ -15,7 +15,11 @@
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 
+#include <GProp_PrincipalProps.hxx>
+
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace fission::kernel {
 
@@ -38,6 +42,38 @@ double volume(const Shape& shape) {
     GProp_GProps props;
     BRepGProp::VolumeProperties(occt::native(shape), props);
     return props.Mass();
+}
+
+MassProperties massProperties(const Shape& shape) {
+    MassProperties m;
+    if (shape.isNull()) {
+        return m;
+    }
+    const TopoDS_Shape& s = occt::native(shape);
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(s, props);
+    m.volume = props.Mass();
+    const gp_Pnt c = props.CentreOfMass();
+    m.centre = {c.X(), c.Y(), c.Z()};
+    double moments[3] = {0.0, 0.0, 0.0};
+    props.PrincipalProperties().Moments(moments[0], moments[1], moments[2]);
+    std::sort(std::begin(moments), std::end(moments));
+    std::copy(std::begin(moments), std::end(moments), m.moments);
+    m.area = surfaceArea(shape);
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(s, box, false, false);
+    if (!box.IsVoid()) {
+        double x0 = 0.0;
+        double y0 = 0.0;
+        double z0 = 0.0;
+        double x1 = 0.0;
+        double y1 = 0.0;
+        double z1 = 0.0;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        m.boxMin = {x0, y0, z0};
+        m.boxMax = {x1, y1, z1};
+    }
+    return m;
 }
 
 double surfaceArea(const Shape& shape) {

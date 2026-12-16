@@ -475,6 +475,20 @@ const QHash<QString, Draw>& drawings() {
             p.setPen(pen(QColor(205, 120, 30), 2.0, Qt::DashLine));
             p.drawLine(QPointF(1, 19), QPointF(31, 19));
         };
+        d["properties"] = [](QPainter& p) {
+            // A body with a list of figures beside it.
+            block(p, {12, 28}, 16, 10, kFace);
+            p.setPen(pen(kInk, 1.2));
+            p.setBrush(QColor(250, 250, 250));
+            p.drawRoundedRect(QRectF(17, 4, 13, 17), 1.5, 1.5);
+            p.setPen(pen(kBlue, 1.4));
+            for (const double y : {8.5, 12.5, 16.5}) {
+                p.drawLine(QPointF(19.5, y), QPointF(27.5, y));
+            }
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(220, 60, 60));
+            p.drawEllipse(QPointF(12, 21), 2.0, 2.0);
+        };
         d["hole"] = [](QPainter& p) {
             block(p, {16, 29}, 22, 10, kFace);
             // The hole on the top face, and its axis going down.

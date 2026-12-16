@@ -1073,6 +1073,28 @@ int main(int argc, char* argv[]) {
         std::printf("appearance: %zu applied\n", w.document().appearances().size());
         ok = ok && w.document().appearances().size() == 1;
     }
+    // Properties of the brass plate: its mass at brass's density.
+    {
+        trigger("Properties");
+        QTest::qWait(300);
+        QDialog* propsPanel = panelTitled("Properties");
+        click(at(0, 12.5, 60));
+        QTest::qWait(300);
+        QString material;
+        QString mass;
+        for (QLabel* l : propsPanel->findChildren<QLabel*>()) {
+            if (l->text().startsWith("Brass")) {
+                material = l->text();
+            }
+            if (l->text().endsWith(" g") || l->text().endsWith(" kg")) {
+                mass = l->text();
+            }
+        }
+        screenshot("9s-properties");
+        accept(propsPanel);
+        std::printf("properties: material '%s', mass '%s'\n", qPrintable(material), qPrintable(mass));
+        ok = ok && material == "Brass - Polished" && !mass.isEmpty();
+    }
     const double savedVolume = kernel::volume(w.document().body());
 
     // Save, reopen, and check the design rebuilds the same.

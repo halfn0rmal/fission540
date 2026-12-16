@@ -569,3 +569,17 @@ TEST_CASE("Construction axes: patterns and revolves turn about them", "[axis]") 
     REQUIRE(rev.timeline().at(2).state() == core::FeatureState::Ok);
     CHECK_THAT(kernel::volume(rev.body()), WithinRel(pi * (144.0 - 100.0) * 4.0, 1e-6));
 }
+
+TEST_CASE("Mass properties of a box", "[properties]") {
+    const auto box = kernel::makeBox(10, 20, 30, {1, 2, 3});
+    const auto m = kernel::massProperties(box);
+    CHECK_THAT(m.volume, WithinRel(6000.0, 1e-9));
+    CHECK_THAT(m.area, WithinRel(2.0 * (200.0 + 300.0 + 600.0), 1e-9));
+    CHECK_THAT(m.centre.x, WithinRel(6.0, 1e-9));
+    CHECK_THAT(m.centre.y, WithinRel(12.0, 1e-9));
+    CHECK_THAT(m.centre.z, WithinRel(18.0, 1e-9));
+    CHECK_THAT(m.boxMax.x - m.boxMin.x, WithinRel(10.0, 1e-6));
+    CHECK_THAT(m.boxMax.z - m.boxMin.z, WithinRel(30.0, 1e-6));
+    // Smallest principal moment: about the long (Z) axis, V (a2 + b2) / 12.
+    CHECK_THAT(m.moments[0], WithinRel(6000.0 * (100.0 + 400.0) / 12.0, 1e-9));
+}

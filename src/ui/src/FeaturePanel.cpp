@@ -257,4 +257,13 @@ void FeaturePanel::showBeside(const QRect& area) {
     show();
 }
 
+void FeaturePanel::refit() {
+    const int right = x() + width();
+    const QSize want = sizeHint();
+    if (want.width() > width() || want.height() > height()) {
+        resize(std::max(want.width(), width()), std::max(want.height(), height()));
+        move(right - width(), y());
+    }
+}
+
 } // namespace fission::ui

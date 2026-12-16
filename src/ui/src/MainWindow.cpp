@@ -28,6 +28,7 @@
 #include <QSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QLabel>
 #include <QPainter>
@@ -587,6 +588,12 @@ void MainWindow::createActions() {
     viewMenu->addSeparator();
     viewMenu->addAction(measure);
     m_modelActions.push_back(measure);
+    QAction* properties = new QAction(icon("properties"), tr("Properties"), this);
+    properties->setToolTip(tr("Mass, volume, area and centre of mass of a body"));
+    connect(properties, &QAction::triggered, this, &MainWindow::startProperties);
+    addAction(properties);
+    m_modelActions.push_back(properties);
+    viewMenu->addAction(properties);
     QAction* section = new QAction(icon("section"), tr("Section Analysis"), this);
     section->setCheckable(true);
     section->setToolTip(tr("Cut the view of the bodies along a plane (click again to remove)"));
@@ -603,7 +610,7 @@ void MainWindow::createActions() {
     viewMenu->addAction(section);
     m_modelActions.push_back(section);
     m_sectionAction = section;
-    ribbon.group(tr("INSPECT"), {measure, section, fit, home}, {measure, section, nullptr, fit, home});
+    ribbon.group(tr("INSPECT"), {measure, section, fit, home}, {measure, properties, section, nullptr, fit, home});
     ribbon.finish();
     m_modelActions.push_back(importAction);
 
@@ -1440,16 +1447,17 @@ struct Material {
     const char* name;
     QColor color;
     bool metal;
+    double density; // g/cm3, for Properties' mass
 };
 const Material kMaterials[] = {
-    {"Aluminum - Satin", QColor(196, 201, 208), true},  {"Steel - Satin", QColor(150, 155, 162), true},
-    {"Stainless Steel", QColor(182, 186, 192), true},   {"Brass - Polished", QColor(207, 172, 92), true},
-    {"Copper", QColor(194, 114, 74), true},             {"Gold", QColor(222, 182, 64), true},
-    {"Plastic - White", QColor(238, 238, 234), false},  {"Plastic - Black", QColor(42, 44, 48), false},
-    {"Plastic - Red", QColor(196, 46, 40), false},      {"Plastic - Blue", QColor(40, 92, 190), false},
-    {"Plastic - Green", QColor(52, 148, 72), false},    {"Plastic - Orange", QColor(236, 128, 38), false},
-    {"Plastic - Yellow", QColor(240, 198, 52), false},  {"Rubber - Black", QColor(56, 56, 60), false},
-    {"Wood - Oak", QColor(172, 124, 78), false},
+    {"Aluminum - Satin", QColor(196, 201, 208), true, 2.70},  {"Steel - Satin", QColor(150, 155, 162), true, 7.85},
+    {"Stainless Steel", QColor(182, 186, 192), true, 8.00},   {"Brass - Polished", QColor(207, 172, 92), true, 8.47},
+    {"Copper", QColor(194, 114, 74), true, 8.96},             {"Gold", QColor(222, 182, 64), true, 19.32},
+    {"Plastic - White", QColor(238, 238, 234), false, 1.05},  {"Plastic - Black", QColor(42, 44, 48), false, 1.05},
+    {"Plastic - Red", QColor(196, 46, 40), false, 1.05},      {"Plastic - Blue", QColor(40, 92, 190), false, 1.05},
+    {"Plastic - Green", QColor(52, 148, 72), false, 1.05},    {"Plastic - Orange", QColor(236, 128, 38), false, 1.05},
+    {"Plastic - Yellow", QColor(240, 198, 52), false, 1.05},  {"Rubber - Black", QColor(56, 56, 60), false, 1.20},
+    {"Wood - Oak", QColor(172, 124, 78), false, 0.75},
 };
 
 const Material* findMaterial(const std::string& name) {
@@ -1781,7 +1789,7 @@ void MainWindow::readCommandPanel() {
         m_scaleParams.aboutOrigin = m_panelChoices[0]->currentIndex() == 1;
         return;
     }
-    if (m_command == Command::Split || m_command == Command::Measure) {
+    if (m_command == Command::Split || m_command == Command::Measure || m_command == Command::Properties) {
         return;
     }
     if (m_command == Command::Section) {
@@ -1974,6 +1982,53 @@ void MainWindow::updateCommandPreview() {
         m_viewport->setSection(ConstructionPlaneFeature::offsetPlane(m_sectionParams.base, m_sectionParams.offset));
         return;
     }
+    if (m_command == Command::Properties) {
+        const auto solids = kernel::solidsOf(m_commandInput);
+        if (m_propertiesBody < 0 || m_propertiesBody >= static_cast<int>(solids.size())) {
+            m_panelLabels[0]->setText(tr("Click a body"));
+            for (std::size_t i = 1; i < m_panelLabels.size(); ++i) {
+                m_panelLabels[i]->setText(QStringLiteral("-"));
+            }
+            m_viewport->clearLayer("picked");
+            return;
+        }
+        const kernel::Shape& solid = solids[static_cast<std::size_t>(m_propertiesBody)];
+        // Its appearance's material, else steel as Fusion assumes.
+        const Material* material = &kMaterials[1];
+        for (const auto& a : m_document.appearances()) {
+            if (kernel::solidAt(m_commandInput, a.at, 1e-4) == m_propertiesBody) {
+                if (const Material* m = findMaterial(a.material)) {
+                    material = m;
+                }
+            }
+        }
+        const kernel::MassProperties m = kernel::massProperties(solid);
+        const double grams = m.volume / 1000.0 * material->density;
+        auto num = [](double v, int decimals = 3) { return QString::number(v, 'f', decimals); };
+        auto point = [&](kernel::Point3 p) { return tr("%1, %2, %3 mm").arg(num(p.x), num(p.y), num(p.z)); };
+        m_panelLabels[0]->setText(tr("Body%1").arg(m_propertiesBody + 1));
+        m_panelLabels[1]->setText(tr(material->name));
+        m_panelLabels[2]->setText(grams >= 1000.0 ? tr("%1 kg").arg(num(grams / 1000.0)) : tr("%1 g").arg(num(grams)));
+        m_panelLabels[3]->setText(QString::fromUtf8("%1 mm\xC2\xB3").arg(num(m.volume)));
+        m_panelLabels[4]->setText(QString::fromUtf8("%1 mm\xC2\xB2").arg(num(m.area)));
+        m_panelLabels[5]->setText(QString::fromUtf8("%1 g/cm\xC2\xB3").arg(num(material->density, 2)));
+        m_panelLabels[6]->setText(point(m.centre));
+        m_panelLabels[7]->setText(tr("%1 x %2 x %3 mm")
+                                      .arg(num(m.boxMax.x - m.boxMin.x), num(m.boxMax.y - m.boxMin.y),
+                                           num(m.boxMax.z - m.boxMin.z)));
+        viewer::DisplayItem item;
+        item.shape = solid;
+        item.style.shaded = true;
+        item.style.transparency = 0.4;
+        item.style.color = QColor(40, 120, 230);
+        item.style.onTop = false;
+        viewer::DisplayItem centre;
+        centre.shape = kernel::makeVertex(m.centre);
+        centre.style.color = QColor(220, 60, 60);
+        m_viewport->setLayer("picked", {item, centre});
+        m_panel->refit();
+        return;
+    }
     if (m_command == Command::Measure) {
         auto describe = [](const kernel::Shape& s) {
             return kernel::faceCount(s) > 0 ? tr("Face") : tr("Edge");
@@ -2034,6 +2089,7 @@ void MainWindow::updateCommandPreview() {
         m_panelLabels[3]->setText(distance.isEmpty() ? QString::fromUtf8("\u2014") : distance);
         m_panelLabels[4]->setText(angle.isEmpty() ? QString::fromUtf8("\u2014") : angle);
         m_viewport->setLayer("preview", lines, labels);
+        m_panel->refit();
         return;
     }
     if (m_command == Command::Pipe || m_command == Command::Coil) {
@@ -2445,6 +2501,7 @@ void MainWindow::finishCommand(bool accepted) {
             timeline.insert(std::make_unique<CombineFeature>(id, uniqueName("Combine"), m_combineParams));
             break;
         case Command::Measure:
+        case Command::Properties:
             break; // measuring changes nothing
         case Command::Section:
         case Command::Appearance:
@@ -3011,7 +3068,8 @@ void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& edit
 bool MainWindow::pickingBody() const {
     return m_command == Command::DressUp || m_command == Command::Move || m_command == Command::Mirror ||
            m_command == Command::PressPull || m_command == Command::Combine || m_command == Command::Split ||
-           m_command == Command::Scale || m_command == Command::Measure || m_command == Command::Draft ||
+           m_command == Command::Scale || m_command == Command::Measure || m_command == Command::Properties ||
+           m_command == Command::Draft ||
            m_command == Command::Appearance || m_command == Command::Thread;
 }
 
@@ -3306,6 +3364,36 @@ void MainWindow::startMeasure() {
     openCommandPanel();
     m_viewport->setBody(m_commandInput, true);
     statusBar()->showMessage(tr("Measure: click an edge or face, and a second one to measure between them"));
+}
+
+void MainWindow::startProperties() {
+    if (busy()) {
+        return;
+    }
+    if (noBody(m_document.body())) {
+        statusBar()->showMessage(tr("There is no body yet"), 6000);
+        return;
+    }
+    m_commandFeatureId.clear();
+    m_markerBeforeEdit = m_document.timeline().marker();
+    m_commandInput = m_document.body();
+    m_propertiesBody = kernel::solidsOf(m_commandInput).size() == 1 ? 0 : -1;
+    m_command = Command::Properties;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Properties"));
+    m_panelLabels = {
+        m_panel->addSelection(tr("Body")),    m_panel->addSelection(tr("Material")),
+        m_panel->addSelection(tr("Mass")),    m_panel->addSelection(tr("Volume")),
+        m_panel->addSelection(tr("Area")),    m_panel->addSelection(tr("Density")),
+        m_panel->addSelection(tr("Center of mass")), m_panel->addSelection(tr("Bounding box")),
+    };
+    // Wide enough for coordinates from the start: a shown panel may not be let grow.
+    const QFontMetrics metrics = m_panel->fontMetrics();
+    m_panel->setMinimumWidth(metrics.horizontalAdvance(tr("Center of mass")) +
+                             metrics.horizontalAdvance(QStringLiteral("-0000.000, -0000.000, -0000.000 mm")) + 90);
+    openCommandPanel();
+    m_viewport->setBody(m_commandInput, true);
+    statusBar()->showMessage(tr("Properties: click a body"));
 }
 
 void MainWindow::startCombine(const std::string& editFeatureId) {
@@ -3894,6 +3982,14 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
             m_appearanceWork.push_back({bodyRef(solid), kMaterials[choice - 1].name});
         }
         updateCommandPreview();
+        return;
+    }
+    if (m_command == Command::Properties && pick && pick->layer == "body" && pick->point) {
+        const double reach = std::max(8.0 * m_viewport->pixelSize(), 1e-3);
+        if (const auto index = kernel::solidAt(m_commandInput, *pick->point, reach)) {
+            m_propertiesBody = *index;
+            updateCommandPreview();
+        }
         return;
     }
     if (m_command == Command::Measure && pick && pick->layer == "body" && pick->point) {

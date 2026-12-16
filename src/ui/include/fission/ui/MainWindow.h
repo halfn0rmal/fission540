@@ -99,6 +99,7 @@ private:
     void readCommandPanel();
     void startPlane(features::ConstructionPlaneFeature::Kind kind, const std::string& editFeatureId = {});
     void showOriginAxes(bool shown);
+    void startProperties();
     void startAxis(features::ConstructionAxisFeature::Kind kind, const std::string& editFeatureId = {});
     void axisClicked(const viewer::Pick& pick);
     // Construction axes before the marker that have computed, for Revolve and Pattern.
@@ -232,6 +233,7 @@ private:
         Split,
         Scale,
         Measure,
+        Properties,
         Draft,
         Section,
         Appearance,
@@ -251,6 +253,7 @@ private:
     QComboBox* m_panelOperation = nullptr;
     features::ConstructionPlaneFeature::Params m_planeParams;
     features::ConstructionAxisFeature::Params m_axisParams;
+    int m_propertiesBody = -1; // Properties: the solid shown
     std::vector<std::string> m_axisChoiceIds; // Revolve / Pattern axis entries: a construction axis id, or empty
     features::HoleFeature::Params m_holeParams;
     features::PatternFeature::Params m_patternParams;
