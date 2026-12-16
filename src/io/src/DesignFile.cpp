@@ -501,21 +501,68 @@ kernel::Plane readPlane(const Json& j) {
     return plane;
 }
 
+Json pointsJson(const std::vector<kernel::Point3>& points);
+std::vector<kernel::Point3> readPoints(const Json& j);
+
+constexpr Names<features::ConstructionPlaneFeature::Kind, 5> kPlaneKinds{{{
+    {features::ConstructionPlaneFeature::Kind::Offset, "offset"},
+    {features::ConstructionPlaneFeature::Kind::Angle, "angle"},
+    {features::ConstructionPlaneFeature::Kind::Midplane, "midplane"},
+    {features::ConstructionPlaneFeature::Kind::ThreePoints, "threePoints"},
+    {features::ConstructionPlaneFeature::Kind::Tangent, "tangent"},
+}}};
+
 Json writePlane(const features::ConstructionPlaneFeature& f) {
     const auto& p = f.params();
     Json j = Json::object();
+    j["kind"] = kPlaneKinds.name(p.kind);
     j["base"] = p.baseName;
     j["basePlane"] = planeJson(p.base);
     j["offset"] = p.offset;
+    if (p.base2) {
+        j["base2"] = p.base2Name;
+        j["base2Plane"] = planeJson(*p.base2);
+    }
+    if (p.axisOrigin) {
+        j["axisOrigin"] = pointsJson({*p.axisOrigin});
+        j["axisDirection"] = vec3(p.axisDirection.x, p.axisDirection.y, p.axisDirection.z);
+    }
+    j["radius"] = p.radius;
+    j["angle"] = p.angle;
+    j["points"] = pointsJson(p.points);
     j["visible"] = f.isVisible();
     return j;
 }
 
 std::unique_ptr<core::Feature> readPlaneFeature(const std::string& id, const std::string& name, const Json& j) {
     features::ConstructionPlaneFeature::Params p;
+    if (j.has("kind")) {
+        p.kind = kPlaneKinds.value(j.at("kind").string());
+    }
     p.baseName = j.string("base", "XY");
     p.base = readPlane(j.at("basePlane"));
     p.offset = j.at("offset").number();
+    if (j.has("base2Plane")) {
+        p.base2Name = j.string("base2", "");
+        p.base2 = readPlane(j.at("base2Plane"));
+    }
+    if (j.has("axisOrigin")) {
+        const auto o = readPoints(j.at("axisOrigin"));
+        if (o.size() == 1) {
+            p.axisOrigin = o[0];
+        }
+        const auto d = readVec3(j.at("axisDirection"));
+        p.axisDirection = {d[0], d[1], d[2]};
+    }
+    if (j.has("radius")) {
+        p.radius = j.at("radius").number();
+    }
+    if (j.has("angle")) {
+        p.angle = j.at("angle").number();
+    }
+    if (j.has("points")) {
+        p.points = readPoints(j.at("points"));
+    }
     auto f = std::make_unique<features::ConstructionPlaneFeature>(id, name, p);
     f->setVisible(j.boolean("visible", true));
     return f;

@@ -404,6 +404,53 @@ const QHash<QString, Draw>& drawings() {
             p.drawLine(QPointF(16, 21), QPointF(16, 13));
             arrowHead(p, {16, 9.5}, {16, 14}, 4.5, kBlue);
         };
+        d["anglePlane"] = [](QPainter& p) {
+            // A flat plane and a second one hinged on its edge, tilted up.
+            p.setPen(pen(kInk, 1.2));
+            p.setBrush(kFace);
+            p.drawPolygon(QPolygonF{{3, 26}, {12, 20}, {29, 20}, {20, 26}});
+            p.setBrush(QColor(245, 190, 110));
+            p.drawPolygon(QPolygonF{{12, 20}, {29, 20}, {25, 5}, {8, 5}});
+            p.setPen(pen(kBlue, 2.0));
+            p.drawLine(QPointF(10, 20), QPointF(31, 20));
+            p.setPen(pen(kBlue, 1.3));
+            p.drawArc(QRectF(-1, 11, 18, 18), 90 * 16, 60 * 16);
+        };
+        d["tangentPlane"] = [](QPainter& p) {
+            // A cylinder end-on with a plane touching its top.
+            p.setPen(pen(kInk, 1.3));
+            p.setBrush(kFace);
+            p.drawEllipse(QRectF(8, 12, 16, 16));
+            p.setBrush(QColor(245, 190, 110));
+            p.drawPolygon(QPolygonF{{2, 12}, {9, 7}, {30, 7}, {23, 12}});
+            p.setPen(Qt::NoPen);
+            p.setBrush(kBlue);
+            p.drawEllipse(QPointF(16, 12), 2.0, 2.0);
+        };
+        d["midplane"] = [](QPainter& p) {
+            // Two planes with the middle one highlighted.
+            p.setPen(pen(kInk, 1.1));
+            p.setBrush(kFace);
+            p.drawPolygon(QPolygonF{{3, 28}, {11, 23}, {29, 23}, {21, 28}});
+            p.drawPolygon(QPolygonF{{3, 9}, {11, 4}, {29, 4}, {21, 9}});
+            p.setBrush(QColor(245, 190, 110));
+            p.setPen(pen(kInk, 1.2, Qt::DashLine));
+            p.drawPolygon(QPolygonF{{3, 18.5}, {11, 13.5}, {29, 13.5}, {21, 18.5}});
+        };
+        d["threePointPlane"] = [](QPainter& p) {
+            p.setPen(pen(kInk, 1.2));
+            p.setBrush(QColor(245, 190, 110));
+            const QPolygonF tri{{4, 25}, {28, 22}, {14, 6}};
+            p.drawPolygon(QPolygonF{{2, 27}, {11, 21}, {30, 21}, {21, 27}});
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.2, Qt::DashLine));
+            p.drawPolygon(tri);
+            p.setPen(Qt::NoPen);
+            p.setBrush(kBlue);
+            for (const QPointF& q : tri) {
+                p.drawEllipse(q, 2.4, 2.4);
+            }
+        };
         d["hole"] = [](QPainter& p) {
             block(p, {16, 29}, 22, 10, kFace);
             // The hole on the top face, and its axis going down.

@@ -32,6 +32,7 @@ class QTreeWidgetItem;
 
 namespace fission::viewer {
 class OcctViewport;
+struct Pick;
 }
 
 namespace fission::ui {
@@ -93,7 +94,11 @@ private:
     void dressUpClick(const kernel::Point3& at);
     void fillAxisChoices();
     void readCommandPanel();
-    void startOffsetPlane(const std::string& editFeatureId = {});
+    void startPlane(features::ConstructionPlaneFeature::Kind kind, const std::string& editFeatureId = {});
+    void showOriginAxes(bool shown);
+    std::optional<std::pair<kernel::Plane, std::string>> pickedPlane(const viewer::Pick& pick);
+    void planeClicked(const viewer::Pick& pick);
+    [[nodiscard]] QString planeSelectionText() const;
     void startHole(const std::string& editFeatureId = {});
     void startPattern(features::PatternFeature::Kind kind, const std::string& editFeatureId = {});
     // Shows the command's panel and locks the other model commands until it closes.

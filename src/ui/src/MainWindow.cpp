@@ -510,8 +510,24 @@ void MainWindow::createActions() {
     auto* constructMenu = menuBar()->addMenu(tr("C&onstruct"));
     QAction* offsetPlane = constructMenu->addAction(icon("plane"), tr("Offset &Plane"));
     offsetPlane->setToolTip(tr("A plane parallel to an origin plane or a flat face"));
-    connect(offsetPlane, &QAction::triggered, this, [this] { startOffsetPlane(); });
+    connect(offsetPlane, &QAction::triggered, this, [this] { startPlane(ConstructionPlaneFeature::Kind::Offset); });
     m_modelActions.push_back(offsetPlane);
+    QAction* anglePlane = constructMenu->addAction(icon("anglePlane"), tr("Plane at &Angle"));
+    anglePlane->setToolTip(tr("A plane through a straight edge or origin axis, turned about it"));
+    connect(anglePlane, &QAction::triggered, this, [this] { startPlane(ConstructionPlaneFeature::Kind::Angle); });
+    QAction* tangentPlane = constructMenu->addAction(icon("tangentPlane"), tr("&Tangent Plane"));
+    tangentPlane->setToolTip(tr("A plane touching a cylindrical face"));
+    connect(tangentPlane, &QAction::triggered, this, [this] { startPlane(ConstructionPlaneFeature::Kind::Tangent); });
+    QAction* midplane = constructMenu->addAction(icon("midplane"), tr("&Midplane"));
+    midplane->setToolTip(tr("A plane halfway between two planes or flat faces"));
+    connect(midplane, &QAction::triggered, this, [this] { startPlane(ConstructionPlaneFeature::Kind::Midplane); });
+    QAction* threePointPlane = constructMenu->addAction(icon("threePointPlane"), tr("Plane Through Three &Points"));
+    threePointPlane->setToolTip(tr("A plane through three corners"));
+    connect(threePointPlane, &QAction::triggered, this,
+            [this] { startPlane(ConstructionPlaneFeature::Kind::ThreePoints); });
+    for (QAction* a : {anglePlane, tangentPlane, midplane, threePointPlane}) {
+        m_modelActions.push_back(a);
+    }
 
     m_sketchPlaneAction = sketchButton;
     m_extrudeAction = extrude;
@@ -548,7 +564,8 @@ void MainWindow::createActions() {
     ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, combine, move, appearance, parameters},
                  {pressPull, fillet, chamfer, nullptr, shell, draftAction, nullptr, combine, splitBody, scale, move,
                   nullptr, appearance, parameters});
-    ribbon.group(tr("CONSTRUCT"), {offsetPlane}, {offsetPlane});
+    ribbon.group(tr("CONSTRUCT"), {offsetPlane, midplane},
+                 {offsetPlane, anglePlane, tangentPlane, midplane, threePointPlane});
     ribbon.group(tr("INSERT"), {importAction}, {importAction});
     QAction* measure = new QAction(icon("measure"), tr("Measure"), this);
     measure->setShortcut(QKeySequence(Qt::Key_I));
@@ -1665,7 +1682,14 @@ void MainWindow::readCommandPanel() {
         return;
     }
     if (m_command == Command::Plane) {
-        m_planeParams.offset = m_panelSize->value();
+        if (m_panelSize == nullptr) {
+            return;
+        }
+        if (m_planeParams.kind == ConstructionPlaneFeature::Kind::Offset) {
+            m_planeParams.offset = m_panelSize->value();
+        } else {
+            m_planeParams.angle = m_panelSize->value();
+        }
         return;
     }
     if (m_command == Command::Hole) {
@@ -1805,10 +1829,15 @@ void MainWindow::updateCommandPreview() {
     }
     readCommandPanel();
     if (m_command == Command::Plane) {
-        m_panelSelection->setText(QString::fromStdString(m_planeParams.baseName));
+        m_panelSelection->setText(planeSelectionText());
+        const auto plane = ConstructionPlaneFeature::planeFor(m_planeParams);
+        if (!plane) {
+            m_viewport->clearLayer("preview");
+            return;
+        }
         viewer::DisplayItem item;
         const double size = std::max(20.0, kernel::boundingSize(m_document.body()) * 0.45);
-        item.shape = kernel::makePlaneSquare(ConstructionPlaneFeature::offsetPlane(m_planeParams.base, m_planeParams.offset), size);
+        item.shape = kernel::makePlaneSquare(*plane, size);
         item.style.shaded = true;
         item.style.transparency = 0.5;
         item.style.color = QColor(245, 150, 40);
@@ -2208,6 +2237,7 @@ void MainWindow::finishCommand(bool accepted) {
     m_viewport->clearLayer("preview");
     m_viewport->clearLayer("picked");
     m_viewport->clearLayer("planes");
+    m_viewport->clearLayer("axes");
     m_viewport->clearLayer("holePoints");
     for (QAction* a : m_modelActions) {
         a->setEnabled(true);
@@ -2269,6 +2299,12 @@ void MainWindow::finishCommand(bool accepted) {
         break;
     case Command::Thread:
         problem = !m_threadHasFace ? tr("Thread cancelled: no face was selected") : QString();
+        break;
+    case Command::Plane:
+        problem = !ConstructionPlaneFeature::planeFor(m_planeParams)
+                      ? tr("%1 cancelled: its references don't define a plane")
+                            .arg(tr(ConstructionPlaneFeature::kindName(m_planeParams.kind)))
+                      : QString();
         break;
     case Command::Split:
         problem = m_splitParams.bodies.empty() ? tr("Split Body cancelled: no bodies were selected") : QString();
@@ -2458,10 +2494,11 @@ void MainWindow::openCommandPanel() {
     updateCommandPreview();
 }
 
-void MainWindow::startOffsetPlane(const std::string& editFeatureId) {
+void MainWindow::startPlane(ConstructionPlaneFeature::Kind kind, const std::string& editFeatureId) {
     if (busy()) {
         return;
     }
+    using Kind = ConstructionPlaneFeature::Kind;
     auto& timeline = m_document.timeline();
     m_commandFeatureId = editFeatureId;
     if (auto* f = beginEdit<ConstructionPlaneFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
@@ -2470,14 +2507,204 @@ void MainWindow::startOffsetPlane(const std::string& editFeatureId) {
     } else {
         m_commandFeatureId.clear();
         m_planeParams = {};
+        m_planeParams.kind = kind;
+        if (kind != Kind::Offset) {
+            m_planeParams.baseName.clear();
+            m_planeParams.offset = 0.0;
+        }
     }
+    kind = m_planeParams.kind;
     m_command = Command::Plane;
-    m_panel = new FeaturePanel(this, tr("Offset Plane"));
-    m_panelSelection = m_panel->addSelection(tr("Plane"));
-    m_panelSize = m_panel->addLength(tr("Distance"), m_planeParams.offset);
-    showPlaneChoices();
+    m_panel = new FeaturePanel(this, tr(ConstructionPlaneFeature::kindName(kind)));
+    m_panelSize = nullptr;
+    QString hint;
+    switch (kind) {
+    case Kind::Offset:
+        m_panelSelection = m_panel->addSelection(tr("Plane"));
+        m_panelSize = m_panel->addLength(tr("Distance"), m_planeParams.offset);
+        hint = tr("Offset Plane: click an origin plane, construction plane or flat face, then set the distance");
+        break;
+    case Kind::Angle:
+        m_panelSelection = m_panel->addSelection(tr("Line"));
+        m_panelSize = m_panel->addAngle(tr("Angle"), m_planeParams.angle);
+        hint = tr("Plane at Angle: click a straight edge or an origin axis, then set the angle");
+        break;
+    case Kind::Midplane:
+        m_panelSelection = m_panel->addSelection(tr("Planes"));
+        hint = tr("Midplane: click two origin planes, construction planes or flat faces");
+        break;
+    case Kind::ThreePoints:
+        m_panelSelection = m_panel->addSelection(tr("Points"));
+        hint = tr("Plane Through Three Points: click three corners of the body");
+        break;
+    case Kind::Tangent:
+        m_panelSelection = m_panel->addSelection(tr("Face"));
+        m_panelSize = m_panel->addAngle(tr("Angle"), m_planeParams.angle);
+        hint = tr("Tangent Plane: click a cylindrical face where the plane should touch it");
+        break;
+    }
+    // Origin planes to pick from (Offset, Midplane); the body's faces are pickable either way.
+    showPlaneChoices(kind == Kind::Offset || kind == Kind::Midplane);
+    showOriginAxes(kind == Kind::Angle);
     openCommandPanel();
-    statusBar()->showMessage(tr("Offset Plane: click an origin plane, construction plane or flat face, then set the distance"));
+    statusBar()->showMessage(hint);
+}
+
+// A plane picked for Offset or Midplane: an origin plane, a construction plane or a flat face.
+std::optional<std::pair<kernel::Plane, std::string>> MainWindow::pickedPlane(const viewer::Pick& pick) {
+    if (pick.layer == "planes" && pick.tag >= 0 && pick.tag < 3) {
+        const kernel::Plane planes[] = {kernel::Plane::xy(), kernel::Plane::xz(), kernel::Plane::yz()};
+        const char* names[] = {"XY", "XZ", "YZ"};
+        return std::make_pair(planes[pick.tag], std::string(names[pick.tag]));
+    }
+    if (pick.layer == "construction" && pick.tag >= 0 && pick.tag < static_cast<int>(m_constructionIds.size())) {
+        const auto* f = dynamic_cast<const ConstructionPlaneFeature*>(
+            m_document.timeline().find(m_constructionIds[static_cast<std::size_t>(pick.tag)]));
+        if (f == nullptr || f->id() == m_commandFeatureId) {
+            return std::nullopt;
+        }
+        return std::make_pair(f->plane(), f->name());
+    }
+    if (pick.layer == "body" && !pick.face.isNull()) {
+        const auto plane = kernel::planeOfFace(pick.face);
+        if (!plane) {
+            statusBar()->showMessage(tr("That face is not flat"), 4000);
+            return std::nullopt;
+        }
+        return std::make_pair(*plane, std::string("Face"));
+    }
+    return std::nullopt;
+}
+
+void MainWindow::planeClicked(const viewer::Pick& pick) {
+    using Kind = ConstructionPlaneFeature::Kind;
+    auto& p = m_planeParams;
+    const double reach = std::max(10.0 * m_viewport->pixelSize(), 1e-3);
+    switch (p.kind) {
+    case Kind::Offset: {
+        const auto picked = pickedPlane(pick);
+        if (!picked) {
+            return;
+        }
+        p.base = picked->first;
+        p.baseName = picked->second;
+        break;
+    }
+    case Kind::Midplane: {
+        const auto picked = pickedPlane(pick);
+        if (!picked) {
+            return;
+        }
+        if (p.baseName.empty() || p.base2) {
+            p.base = picked->first; // first pick, or starting again after two
+            p.baseName = picked->second;
+            p.base2.reset();
+            p.base2Name.clear();
+        } else {
+            p.base2 = picked->first;
+            p.base2Name = picked->second;
+        }
+        break;
+    }
+    case Kind::Angle: {
+        if (pick.layer == "axes" && pick.tag >= 0 && pick.tag < 3) {
+            const char* names[] = {"X axis", "Y axis", "Z axis"};
+            p.axisOrigin = kernel::Point3{};
+            p.axisDirection = {pick.tag == 0 ? 1.0 : 0.0, pick.tag == 1 ? 1.0 : 0.0, pick.tag == 2 ? 1.0 : 0.0};
+            p.baseName = names[pick.tag];
+            break;
+        }
+        if (pick.layer != "body" || !pick.point) {
+            return;
+        }
+        const auto edge = kernel::findEdge(m_document.body(), *pick.point, reach);
+        const auto line = edge ? kernel::lineOfEdge(*edge) : std::nullopt;
+        if (!line) {
+            statusBar()->showMessage(tr("Click a straight edge"), 4000);
+            return;
+        }
+        p.axisOrigin = line->origin;
+        p.axisDirection = line->direction;
+        p.baseName = "Edge";
+        break;
+    }
+    case Kind::ThreePoints: {
+        if (pick.layer != "body" || !pick.point) {
+            return;
+        }
+        const auto vertex = kernel::findVertex(m_document.body(), *pick.point, std::max(reach * 2.0, 0.5));
+        if (!vertex) {
+            statusBar()->showMessage(tr("Click near a corner"), 4000);
+            return;
+        }
+        if (p.points.size() >= 3) {
+            p.points.clear();
+        }
+        p.points.push_back(*vertex);
+        break;
+    }
+    case Kind::Tangent: {
+        if (pick.layer != "body" || pick.face.isNull() || !pick.point) {
+            return;
+        }
+        const auto cylinder = kernel::cylinderOf(pick.face);
+        if (!cylinder) {
+            statusBar()->showMessage(tr("Click a cylindrical face"), 4000);
+            return;
+        }
+        p.axisOrigin = cylinder->base;
+        p.axisDirection = cylinder->axis;
+        p.radius = cylinder->radius;
+        p.points = {*pick.point};
+        p.baseName = "Face";
+        break;
+    }
+    }
+    updateCommandPreview();
+}
+
+QString MainWindow::planeSelectionText() const {
+    using Kind = ConstructionPlaneFeature::Kind;
+    const auto& p = m_planeParams;
+    switch (p.kind) {
+    case Kind::Offset:
+    case Kind::Angle:
+    case Kind::Tangent:
+        return p.baseName.empty() ? tr("Select") : QString::fromStdString(p.baseName);
+    case Kind::Midplane:
+        if (p.baseName.empty()) {
+            return tr("Select two");
+        }
+        return p.base2 ? tr("%1, %2").arg(QString::fromStdString(p.baseName), QString::fromStdString(p.base2Name))
+                       : tr("%1, select another").arg(QString::fromStdString(p.baseName));
+    case Kind::ThreePoints:
+        return tr("%1 of 3").arg(p.points.size());
+    }
+    return {};
+}
+
+void MainWindow::showOriginAxes(bool shown) {
+    if (!shown) {
+        m_viewport->clearLayer("axes");
+        return;
+    }
+    const double size = std::max(30.0, kernel::boundingSize(m_document.body()) * 0.6);
+    const QColor colors[] = {QColor(220, 60, 60), QColor(60, 170, 60), QColor(60, 110, 230)};
+    std::vector<viewer::DisplayItem> axes;
+    for (int i = 0; i < 3; ++i) {
+        kernel::Point3 a{};
+        kernel::Point3 b{};
+        (i == 0 ? a.x : i == 1 ? a.y : a.z) = -size;
+        (i == 0 ? b.x : i == 1 ? b.y : b.z) = size;
+        viewer::DisplayItem item;
+        item.shape = kernel::makeSegment(a, b);
+        item.style.color = colors[i];
+        item.style.lineWidth = 3.0;
+        item.style.pickable = true;
+        item.style.tag = i;
+        axes.push_back(item);
+    }
+    m_viewport->setLayer("axes", axes);
 }
 
 void MainWindow::startHole(const std::string& editFeatureId) {
@@ -3268,8 +3495,8 @@ void MainWindow::editFeature(std::size_t index) {
         startRevolve(feature.id());
     } else if (const auto* d = dynamic_cast<const DressUpFeature*>(&feature)) {
         startDressUp(d->params().kind, feature.id());
-    } else if (dynamic_cast<const ConstructionPlaneFeature*>(&feature) != nullptr) {
-        startOffsetPlane(feature.id());
+    } else if (const auto* plane = dynamic_cast<const ConstructionPlaneFeature*>(&feature)) {
+        startPlane(plane->params().kind, feature.id());
     } else if (dynamic_cast<const HoleFeature*>(&feature) != nullptr) {
         startHole(feature.id());
     } else if (const auto* pt = dynamic_cast<const PatternFeature*>(&feature)) {
@@ -3549,36 +3776,9 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
         return;
     }
     if (m_command == Command::Plane) {
-        // The plane to offset from: an origin plane, a construction plane or a flat face.
-        if (!pick) {
-            return;
+        if (pick) {
+            planeClicked(*pick);
         }
-        if (pick->layer == "planes" && pick->tag >= 0 && pick->tag < 3) {
-            const kernel::Plane planes[] = {kernel::Plane::xy(), kernel::Plane::xz(), kernel::Plane::yz()};
-            const char* names[] = {"XY", "XZ", "YZ"};
-            m_planeParams.base = planes[pick->tag];
-            m_planeParams.baseName = names[pick->tag];
-        } else if (pick->layer == "construction" && pick->tag >= 0 &&
-                   pick->tag < static_cast<int>(m_constructionIds.size())) {
-            const auto* f = dynamic_cast<const ConstructionPlaneFeature*>(
-                m_document.timeline().find(m_constructionIds[static_cast<std::size_t>(pick->tag)]));
-            if (f == nullptr || f->id() == m_commandFeatureId) {
-                return;
-            }
-            m_planeParams.base = f->plane();
-            m_planeParams.baseName = f->name();
-        } else if (pick->layer == "body" && !pick->face.isNull()) {
-            const auto plane = kernel::planeOfFace(pick->face);
-            if (!plane) {
-                statusBar()->showMessage(tr("That face is not flat"), 4000);
-                return;
-            }
-            m_planeParams.base = *plane;
-            m_planeParams.baseName = "Face";
-        } else {
-            return;
-        }
-        updateCommandPreview();
         return;
     }
     if (m_command == Command::Hole && pick && pick->layer == "holePoints") {
@@ -4042,6 +4242,26 @@ void MainWindow::refreshSketchDisplay() {
     m_viewport->setLayer("construction", planes);
 }
 
+namespace {
+
+QIcon planeIcon(ConstructionPlaneFeature::Kind kind) {
+    switch (kind) {
+    case ConstructionPlaneFeature::Kind::Offset:
+        break;
+    case ConstructionPlaneFeature::Kind::Angle:
+        return icon("anglePlane");
+    case ConstructionPlaneFeature::Kind::Midplane:
+        return icon("midplane");
+    case ConstructionPlaneFeature::Kind::ThreePoints:
+        return icon("threePointPlane");
+    case ConstructionPlaneFeature::Kind::Tangent:
+        return icon("tangentPlane");
+    }
+    return icon("plane");
+}
+
+} // namespace
+
 void MainWindow::refreshPanels() {
     const auto& timeline = m_document.timeline();
 
@@ -4062,8 +4282,8 @@ void MainWindow::refreshPanels() {
                 return icon(QString::fromLatin1(name).toLower());
             }
         }
-        if (type == "Plane") {
-            return icon("plane");
+        if (const auto* plane = dynamic_cast<const ConstructionPlaneFeature*>(&feature)) {
+            return planeIcon(plane->params().kind);
         }
         if (type == "Rectangular Pattern") {
             return icon("rectPattern");
@@ -4169,7 +4389,7 @@ void MainWindow::refreshPanels() {
             construction->setIcon(0, icon("folder"));
         }
         auto* item = new QTreeWidgetItem(construction, {QString::fromStdString(plane->name())});
-        item->setIcon(0, icon("plane"));
+        item->setIcon(0, planeIcon(plane->params().kind));
         item->setData(0, kFeatureIdRole, QString::fromStdString(plane->id()));
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
         item->setCheckState(0, plane->isVisible() ? Qt::Checked : Qt::Unchecked);

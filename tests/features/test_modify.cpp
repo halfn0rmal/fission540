@@ -386,3 +386,100 @@ TEST_CASE("Hole at chosen points only", "[modify][hole]") {
     doc.recompute();
     CHECK_THAT(kernel::volume(doc.body()), WithinRel(8000.0 - 2.0 * pi * 4.0 * 10.0, 1e-6));
 }
+
+TEST_CASE("Construction planes: at angle, midplane, three points, tangent", "[plane]") {
+    using Kind = features::ConstructionPlaneFeature::Kind;
+    using features::ConstructionPlaneFeature;
+    const auto near = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+
+    // At angle: a line along X at 0 degrees is the XY plane; 90 degrees stands it up.
+    ConstructionPlaneFeature::Params a;
+    a.kind = Kind::Angle;
+    a.axisOrigin = kernel::Point3{0, 5, 0};
+    a.axisDirection = {1, 0, 0};
+    auto pl = ConstructionPlaneFeature::planeFor(a);
+    REQUIRE(pl);
+    CHECK(near(pl->normal.z, 1.0));
+    a.angle = 90;
+    pl = ConstructionPlaneFeature::planeFor(a);
+    CHECK(near(std::abs(pl->normal.y), 1.0));
+    CHECK(near(pl->origin.y, 5.0));
+
+    // Midplane of two opposite faces of a block, and of two faces looking the same way.
+    ConstructionPlaneFeature::Params m;
+    m.kind = Kind::Midplane;
+    CHECK_FALSE(ConstructionPlaneFeature::planeFor(m)); // one plane is not enough
+    m.base = kernel::Plane::xy();
+    m.base.normal = {0, 0, -1};
+    m.base2 = ConstructionPlaneFeature::offsetPlane(kernel::Plane::xy(), 10);
+    pl = ConstructionPlaneFeature::planeFor(m);
+    REQUIRE(pl);
+    CHECK(near(pl->origin.z, 5.0));
+    CHECK(near(std::abs(pl->normal.z), 1.0));
+    m.base = ConstructionPlaneFeature::offsetPlane(kernel::Plane::xy(), 4);
+    pl = ConstructionPlaneFeature::planeFor(m);
+    CHECK(near(pl->origin.z, 7.0));
+    // Two planes meeting at right angles: the bisector, at 45 degrees.
+    m.base = kernel::Plane::xy();
+    m.base2 = kernel::Plane::yz();
+    pl = ConstructionPlaneFeature::planeFor(m);
+    CHECK(near(std::abs(pl->normal.x), std::sqrt(0.5)));
+    CHECK(near(std::abs(pl->normal.z), std::sqrt(0.5)));
+
+    // Three points.
+    ConstructionPlaneFeature::Params t;
+    t.kind = Kind::ThreePoints;
+    t.points = {{0, 0, 3}, {10, 0, 3}, {0, 10, 3}};
+    pl = ConstructionPlaneFeature::planeFor(t);
+    REQUIRE(pl);
+    CHECK(near(pl->normal.z, 1.0));
+    CHECK(near(pl->origin.z, 3.0));
+    t.points[2] = {20, 0, 3}; // in a line: no plane
+    CHECK_FALSE(ConstructionPlaneFeature::planeFor(t));
+
+    // Tangent to a cylinder (axis Z, radius 5) where it was clicked; 90 degrees on.
+    ConstructionPlaneFeature::Params g;
+    g.kind = Kind::Tangent;
+    g.axisOrigin = kernel::Point3{0, 0, 0};
+    g.radius = 5;
+    g.points = {{5, 0, 2}};
+    pl = ConstructionPlaneFeature::planeFor(g);
+    REQUIRE(pl);
+    CHECK(near(pl->origin.x, 5.0));
+    CHECK(near(pl->normal.x, 1.0));
+    g.angle = 90;
+    pl = ConstructionPlaneFeature::planeFor(g);
+    CHECK(near(pl->origin.y, 5.0));
+
+    // Saved and read back; an incomplete plane fails its feature.
+    core::Document doc;
+    doc.timeline().insert(std::make_unique<ConstructionPlaneFeature>("p1", "Plane1", g));
+    doc.timeline().insert(std::make_unique<ConstructionPlaneFeature>("p2", "Plane2", m));
+    t.points.pop_back();
+    doc.timeline().insert(std::make_unique<ConstructionPlaneFeature>("p3", "Plane3", t));
+    doc.recompute();
+    CHECK(doc.timeline().at(0).state() == core::FeatureState::Ok);
+    CHECK(doc.timeline().at(2).state() != core::FeatureState::Ok);
+    core::Document copy;
+    io::designFromJson(io::designToJson(doc), copy);
+    copy.recompute();
+    const auto& g2 = static_cast<const ConstructionPlaneFeature&>(copy.timeline().at(0));
+    CHECK(g2.params().kind == Kind::Tangent);
+    CHECK(near(g2.plane().origin.y, 5.0));
+    const auto& m2 = static_cast<const ConstructionPlaneFeature&>(copy.timeline().at(1));
+    CHECK(near(std::abs(m2.plane().normal.x), std::sqrt(0.5)));
+}
+
+TEST_CASE("Kernel finds vertices and straight edges", "[plane]") {
+    const auto box = kernel::makeBox(10, 20, 30);
+    const auto v = kernel::findVertex(box, {10.2, 19.9, 0.1}, 0.5);
+    REQUIRE(v);
+    CHECK(v->x == 10.0);
+    CHECK(v->y == 20.0);
+    CHECK_FALSE(kernel::findVertex(box, {5, 5, 0}, 0.5));
+    const auto edge = kernel::findEdge(box, {5, 0, 0}, 0.1);
+    REQUIRE(edge);
+    const auto line = kernel::lineOfEdge(*edge);
+    REQUIRE(line);
+    CHECK(std::abs(std::abs(line->direction.x) - 1.0) < 1e-12);
+}

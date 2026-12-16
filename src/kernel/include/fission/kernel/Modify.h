@@ -17,6 +17,14 @@ Point3 pointOnFace(const Shape& face, Point3 near);
 std::optional<Shape> findEdge(const Shape& body, Point3 p, double tolerance);
 std::optional<Shape> findFace(const Shape& body, Point3 p, double tolerance);
 std::vector<Shape> edgesOf(const Shape& shape);
+// The vertex of `body` nearest to `p`, if it is within `tolerance`.
+std::optional<Point3> findVertex(const Shape& body, Point3 p, double tolerance);
+// A straight edge as a point on it and its unit direction (nothing for curved edges).
+struct Line3 {
+    Point3 origin{};
+    Vec3 direction{1.0, 0.0, 0.0};
+};
+std::optional<Line3> lineOfEdge(const Shape& edge);
 // Whether two shapes are the same topological edge or face.
 bool sameShape(const Shape& a, const Shape& b);
 

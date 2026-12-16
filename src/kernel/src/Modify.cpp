@@ -146,6 +146,33 @@ std::optional<Shape> findFace(const Shape& body, Point3 p, double tolerance) {
     return nearest(body, TopAbs_FACE, p, tolerance);
 }
 
+std::optional<Point3> findVertex(const Shape& body, Point3 p, double tolerance) {
+    const auto v = nearest(body, TopAbs_VERTEX, p, tolerance);
+    if (!v) {
+        return std::nullopt;
+    }
+    const gp_Pnt q = BRep_Tool::Pnt(TopoDS::Vertex(occt::native(*v)));
+    return Point3{q.X(), q.Y(), q.Z()};
+}
+
+std::optional<Line3> lineOfEdge(const Shape& edge) {
+    if (edge.isNull() || occt::native(edge).ShapeType() != TopAbs_EDGE) {
+        return std::nullopt;
+    }
+    try {
+        const BRepAdaptor_Curve curve(TopoDS::Edge(occt::native(edge)));
+        if (curve.GetType() != GeomAbs_Line) {
+            return std::nullopt;
+        }
+        const gp_Lin line = curve.Line();
+        const gp_Pnt o = curve.Value(curve.FirstParameter());
+        const gp_Dir d = line.Direction();
+        return Line3{{o.X(), o.Y(), o.Z()}, {d.X(), d.Y(), d.Z()}};
+    } catch (const Standard_Failure&) {
+        return std::nullopt;
+    }
+}
+
 std::vector<Shape> edgesOf(const Shape& shape) {
     TopTools_IndexedMapOfShape map;
     TopExp::MapShapes(occt::native(shape), TopAbs_EDGE, map);

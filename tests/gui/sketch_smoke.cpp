@@ -1,3 +1,4 @@
+#include "fission/features/ConstructionPlaneFeature.h"
 #include "fission/features/BodyFeatures.h"
 #include "fission/features/ExtrudeFeature.h"
 #include "fission/features/SketchFeature.h"
@@ -991,6 +992,38 @@ int main(int argc, char* argv[]) {
              near(threadFeature->params().length, 7.1, 1e-9);
     }
 
+    // Tangent Plane: touching the threaded shaft's side, turned 90 degrees about its axis.
+    {
+        trigger("Home");
+        QTest::qWait(300);
+        trigger("&Tangent Plane");
+        QTest::qWait(300);
+        QDialog* tangentPanel = panelTitled("Tangent Plane");
+        const double s45 = 5.0 * std::sqrt(0.5);
+        click(at(140 + s45, -s45, 12)); // above the thread, on the plain shaft
+        QTest::qWait(300);
+        tangentPanel->findChildren<QDoubleSpinBox*>().at(0)->setValue(90.0);
+        QTest::qWait(300);
+        screenshot("9q-tangent-plane");
+        accept(tangentPanel);
+        const auto& tl7 = w.document().timeline();
+        const auto* plane = dynamic_cast<const features::ConstructionPlaneFeature*>(&tl7.at(tl7.size() - 1));
+        // The shaft's centre was clicked, so measure from the axis the plane picked up
+        // (near x = 140), which is vertical with the shaft's 5 mm radius.
+        const kernel::Plane pl = plane != nullptr ? plane->plane() : kernel::Plane::xy();
+        const kernel::Point3 axis = plane != nullptr ? plane->params().axisOrigin.value_or(kernel::Point3{})
+                                                     : kernel::Point3{};
+        const double radius = plane != nullptr ? plane->params().radius : 0.0;
+        const double radial = std::hypot(pl.origin.x - axis.x, pl.origin.y - axis.y);
+        const double square = (pl.origin.x - axis.x) * pl.normal.x + (pl.origin.y - axis.y) * pl.normal.y;
+        std::printf("tangent plane: %s, radius %.3f, axis at (%.2f, %.2f), %.3f from it, normal radial %.3f\n",
+                    plane != nullptr && plane->state() == core::FeatureState::Ok ? "ok" : "MISSING", radius, axis.x,
+                    axis.y, radial, square);
+        ok = ok && plane != nullptr && plane->state() == core::FeatureState::Ok && near(radius, 5.0, 1e-6) &&
+             std::abs(axis.x - 140.0) < 1.0 && std::abs(axis.y) < 1.0 && near(radial, 5.0, 1e-6) &&
+             near(square, 5.0, 1e-6);
+    }
+
     // Appearance: the raised copy of the plate in polished brass.
     {
         trigger("Home");
@@ -1018,7 +1051,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 26 &&
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 27 &&
          w.document().appearances().size() == 1;
     screenshot("8-reopened");
     QFile::remove(file);
