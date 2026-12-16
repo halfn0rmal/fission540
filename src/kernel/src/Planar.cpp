@@ -33,6 +33,7 @@
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Elips.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 
@@ -112,6 +113,32 @@ TopoDS_Edge edgeFor(const Plane& plane, const PlanarCurve& c) {
             return {};
         }
         return BRepBuilderAPI_MakeEdge(interpolate.Curve()).Edge();
+    }
+    case PlanarCurve::Kind::Ellipse: {
+        const double du = c.x0 - c.cx;
+        const double dv = c.y0 - c.cy;
+        double major = std::hypot(du, dv);
+        double minor = c.r;
+        if (major < kTolerance || minor < kTolerance) {
+            return {};
+        }
+        // OCCT wants the major radius the larger; otherwise the axes swap.
+        double ux = du / major;
+        double uy = dv / major;
+        if (minor > major) {
+            std::swap(major, minor);
+            const double t = ux;
+            ux = -uy;
+            uy = t;
+        }
+        const Point3 o = plane.toWorld(0.0, 0.0);
+        const Point3 along = plane.toWorld(ux, uy);
+        const gp_Dir xDir(along.x - o.x, along.y - o.y, along.z - o.z);
+        const gp_Ax2 axis(toPnt(plane.toWorld(c.cx, c.cy)), toDir(plane.normal), xDir);
+        if (std::abs(major - minor) < kTolerance) {
+            return BRepBuilderAPI_MakeEdge(gp_Circ(axis, major)).Edge();
+        }
+        return BRepBuilderAPI_MakeEdge(gp_Elips(axis, major, minor)).Edge();
     }
     }
     return {};
@@ -496,6 +523,31 @@ double distanceTo(const PlanarCurve& c, double u, double v) {
             seg.x1 = c.points[i + 1][0];
             seg.y1 = c.points[i + 1][1];
             best = std::min(best, distanceTo(seg, u, v));
+        }
+        return best;
+    }
+    case PlanarCurve::Kind::Ellipse: {
+        const double du = c.x0 - c.cx;
+        const double dv = c.y0 - c.cy;
+        const double major = std::hypot(du, dv);
+        double best = 1e300;
+        constexpr int n = 96;
+        double px = c.x0;
+        double py = c.y0;
+        for (int i = 1; i <= n; ++i) {
+            const double t = 2.0 * std::numbers::pi * i / n;
+            const double ct = std::cos(t);
+            const double st = std::sin(t);
+            const double x = c.cx + du * ct - (major > 0.0 ? dv / major : 0.0) * c.r * st;
+            const double y = c.cy + dv * ct + (major > 0.0 ? du / major : 0.0) * c.r * st;
+            PlanarCurve seg;
+            seg.x0 = px;
+            seg.y0 = py;
+            seg.x1 = x;
+            seg.y1 = y;
+            best = std::min(best, distanceTo(seg, u, v));
+            px = x;
+            py = y;
         }
         return best;
     }

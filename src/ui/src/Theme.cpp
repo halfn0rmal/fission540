@@ -478,6 +478,30 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["ellipse"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawEllipse(QPointF(16, 16), 12.5, 7.5);
+            p.setPen(pen(kOrange, 1.0, Qt::DashLine));
+            p.drawLine(QPointF(16, 16), QPointF(28.5, 16));
+            p.drawLine(QPointF(16, 16), QPointF(16, 8.5));
+            dot(p, {16, 16});
+            dot(p, {28.5, 16});
+        };
+        d["twoPointCircle"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawEllipse(QPointF(16, 16), 10.5, 10.5);
+            p.setPen(pen(kOrange, 1.0, Qt::DashLine));
+            p.drawLine(QPointF(8.6, 23.4), QPointF(23.4, 8.6));
+            dot(p, {8.6, 23.4});
+            dot(p, {23.4, 8.6});
+        };
+        d["threePointCircle"] = [](QPainter& p) {
+            p.setPen(pen(kInk));
+            p.drawEllipse(QPointF(16, 16), 10.5, 10.5);
+            dot(p, {5.5, 16});
+            dot(p, {23.4, 8.6});
+            dot(p, {21.3, 25.1});
+        };
         d["centerArc"] = [](QPainter& p) {
             p.setPen(pen(kInk, 2.0));
             p.drawArc(QRectF(5, 5, 22, 22), 0, 120 * 16);

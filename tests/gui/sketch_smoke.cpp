@@ -452,6 +452,15 @@ int main(int argc, char* argv[]) {
     click(at(-90, -30));
     click(at(-84, -30));
     click(at(-90, -24));
+    // An ellipse (major radius 12, minor 5) and a 3-point circle of radius 5.
+    trigger("Ellipse");
+    click(at(-110, -10));
+    click(at(-98, -10));
+    click(at(-105, -5));
+    trigger("3-Point Circle");
+    click(at(-115, 20));
+    click(at(-105, 20));
+    click(at(-110, 25));
     trigger("Line"); // leave the arc tools
     window->viewport()->fitAll();
     screenshot("7b-sketch-tools");
@@ -485,10 +494,21 @@ int main(int argc, char* argv[]) {
         }
         std::printf("new arcs: %d of radius 6 (2), end-point tangents %d (>= 1)\n", sixes, tangents);
         ok = ok && sixes == 2 && tangents >= 1;
-        std::printf("sketch tools: %zu profiles (expected 6), fillet arcs %d (1), slot arcs %d (2), closed splines %d "
+        int ellipses = 0;
+        int fives = 0;
+        for (const auto& g : tools.sketch().geometries()) {
+            ellipses += g.type == sketch::GeomType::Ellipse && near(g.r, 5.0, 0.05) &&
+                                near(sketch::length(g.a - g.c), 12.0, 0.05)
+                            ? 1
+                            : 0;
+            fives += g.type == sketch::GeomType::Circle && near(g.r, 5.0, 0.05) ? 1 : 0;
+        }
+        std::printf("ellipses %d (1), 3-point circles of radius 5: %d (1)\n", ellipses, fives);
+        ok = ok && ellipses == 1 && fives == 1;
+        std::printf("sketch tools: %zu profiles (expected 8), fillet arcs %d (1), slot arcs %d (2), closed splines %d "
                     "(1), offset constraints %d (4)\n",
                     tools.profiles().size(), filletArcs, slotArcs, splines, offsets);
-        ok = ok && tools.profiles().size() == 6 && filletArcs == 1 && slotArcs == 2 && splines == 1 && offsets == 4;
+        ok = ok && tools.profiles().size() == 8 && filletArcs == 1 && slotArcs == 2 && splines == 1 && offsets == 4;
     }
 
     // Offset Plane 25 mm above XY, a sketch on it with two points, through-all holes down

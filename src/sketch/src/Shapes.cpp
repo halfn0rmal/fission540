@@ -261,6 +261,10 @@ std::vector<int> mirror(Sketch& s, const std::vector<int>& geometries, int mirro
             swapped[g] = true;
             break;
         }
+        case GeomType::Ellipse:
+            m.a = reflect(m.a);
+            m.c = reflect(m.c);
+            break;
         case GeomType::Spline:
             m.a = reflect(m.a);
             m.b = reflect(m.b);

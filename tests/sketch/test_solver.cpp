@@ -169,3 +169,29 @@ TEST_CASE("Removing geometry removes its constraints", "[sketch]") {
     s.removeGeometries({0}); // the origin stays
     CHECK(s.geometry(0).external);
 }
+
+TEST_CASE("Ellipse: centre, major axis end and minor radius solve", "[sketch]") {
+    Sketch s;
+    const int e = s.addEllipse({1.0, -0.5}, {28.0, 2.0}, 9.0);
+    REQUIRE(addConstraint(s, make(ConstraintType::Coincident, centre(e), origin)) == AddStatus::Added);
+    REQUIRE(addConstraint(s, make(ConstraintType::Horizontal, centre(e), start(e))) == AddStatus::Added);
+    REQUIRE(addConstraint(s, make(ConstraintType::Distance, centre(e), start(e), 30.0)) == AddStatus::Added);
+    REQUIRE(addConstraint(s, make(ConstraintType::Radius, edge(e), {}, 12.0)) == AddStatus::Added);
+    const Geometry& g = s.geometry(e);
+    CHECK_THAT(g.c.x, WithinAbs(0.0, 1e-8));
+    CHECK_THAT(g.a.y, WithinAbs(0.0, 1e-8));
+    CHECK_THAT(std::abs(g.a.x), WithinAbs(30.0, 1e-7));
+    CHECK_THAT(g.r, WithinAbs(12.0, 1e-8));
+    CHECK(analyse(s).fullyConstrained[static_cast<std::size_t>(e)]);
+
+    // A point pulled onto it lands on the ellipse; a circle can share its centre.
+    const int p = s.addPoint({5.0, 14.0});
+    REQUIRE(addConstraint(s, make(ConstraintType::PointOnObject, start(p), edge(e))) == AddStatus::Added);
+    const Vec2 q = s.geometry(p).a;
+    CHECK_THAT(q.x * q.x / 900.0 + q.y * q.y / 144.0, WithinAbs(1.0, 1e-7));
+    const int c = s.addCircle({3.0, 3.0}, 4.0);
+    REQUIRE(addConstraint(s, make(ConstraintType::Concentric, edge(e), edge(c))) == AddStatus::Added);
+    CHECK_THAT(s.geometry(c).c.y, WithinAbs(0.0, 1e-8));
+    // Lines are not ellipses: no tangent/equal yet.
+    CHECK_FALSE(isValid(s, make(ConstraintType::Equal, edge(e), edge(c))));
+}

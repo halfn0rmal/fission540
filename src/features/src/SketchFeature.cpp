@@ -47,6 +47,14 @@ kernel::PlanarCurve SketchFeature::toPlanarCurve(const sketch::Geometry& g) {
             c.points.push_back({p.x, p.y});
         }
         break;
+    case sketch::GeomType::Ellipse:
+        c.kind = kernel::PlanarCurve::Kind::Ellipse;
+        c.cx = g.c.x;
+        c.cy = g.c.y;
+        c.x0 = g.a.x;
+        c.y0 = g.a.y;
+        c.r = g.r;
+        break;
     case sketch::GeomType::Point:
         break;
     }

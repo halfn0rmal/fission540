@@ -133,8 +133,10 @@ Vec2 nearestOnEdge(const sketch::Geometry& g, Vec2 p) {
         }
         return sketch::length(p - g.a) < sketch::length(p - g.b) ? g.a : g.b;
     }
-    case GeomType::Spline: {
-        const auto pts = sketch::sampleSpline(g.splinePoints(), g.closed);
+    case GeomType::Spline:
+    case GeomType::Ellipse: {
+        const auto pts = g.type == GeomType::Ellipse ? sketch::sampleEllipse(g.c, g.a, g.r, 360)
+                                                     : sketch::sampleSpline(g.splinePoints(), g.closed);
         Vec2 best = g.a;
         double bestDist = 1e300;
         for (std::size_t i = 0; i + 1 < pts.size(); ++i) {
@@ -156,6 +158,17 @@ Vec2 nearestOnEdge(const sketch::Geometry& g, Vec2 p) {
     return g.a;
 }
 
+// The minor radius an ellipse gets when a click at `p` sets it: p's distance from the
+// major axis.
+double ellipseMinor(Vec2 centre, Vec2 majorEnd, Vec2 p) {
+    const Vec2 d = majorEnd - centre;
+    const double l = sketch::length(d);
+    if (l <= 0.0) {
+        return 0.0;
+    }
+    return std::abs(d.x * (p.y - centre.y) - d.y * (p.x - centre.x)) / l;
+}
+
 // Circle through three points, if they are not collinear.
 std::optional<Vec2> circumcentre(Vec2 a, Vec2 b, Vec2 c) {
     const double d = 2.0 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
@@ -167,6 +180,20 @@ std::optional<Vec2> circumcentre(Vec2 a, Vec2 b, Vec2 c) {
     const double c2 = dot(c, c);
     return Vec2{(a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d,
                 (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d};
+}
+
+// The circle through two points (ends of a diameter) or three: centre and radius.
+std::optional<std::pair<Vec2, double>> circleThrough(const std::vector<Vec2>& pts) {
+    if (pts.size() == 2) {
+        const Vec2 c = (pts[0] + pts[1]) * 0.5;
+        return std::pair{c, sketch::length(pts[1] - c)};
+    }
+    if (pts.size() == 3) {
+        if (const auto c = circumcentre(pts[0], pts[1], pts[2])) {
+            return std::pair{*c, sketch::length(pts[0] - *c)};
+        }
+    }
+    return std::nullopt;
 }
 
 QString formatLength(double v) {
@@ -240,6 +267,17 @@ QString toolHint(SketchEditor::Tool tool, std::size_t clicks) {
     case T::Polygon:
         return clicks == 0 ? QObject::tr("Polygon: click the centre")
                            : QObject::tr("Polygon: click a corner, or type the diameter (Tab: number of sides) and Enter");
+    case T::Ellipse:
+        return clicks == 0   ? QObject::tr("Ellipse: click the centre")
+               : clicks == 1 ? QObject::tr("Ellipse: click the end of the major axis")
+                             : QObject::tr("Ellipse: click to set the minor radius");
+    case T::TwoPointCircle:
+        return clicks == 0 ? QObject::tr("2-Point Circle: click one end of a diameter")
+                           : QObject::tr("2-Point Circle: click the other end");
+    case T::ThreePointCircle:
+        return clicks == 0   ? QObject::tr("3-Point Circle: click a point on the circle")
+               : clicks == 1 ? QObject::tr("3-Point Circle: click a second point")
+                             : QObject::tr("3-Point Circle: click a third point");
     case T::CenterArc:
         return clicks == 0   ? QObject::tr("Center Point Arc: click the centre")
                : clicks == 1 ? QObject::tr("Center Point Arc: click the start point")
@@ -647,6 +685,8 @@ void SketchEditor::projectClick(Vec2 p) {
             return close(a.c, b.c) && close(a.a, b.a) && close(a.b, b.b);
         case GeomType::Spline:
             return close(a.a, b.a) && close(a.b, b.b) && a.fit.size() == b.fit.size();
+        case GeomType::Ellipse:
+            return close(a.c, b.c) && close(a.a, b.a) && std::abs(a.r - b.r) < tol;
         case GeomType::Point:
             return close(a.a, b.a);
         }
@@ -686,6 +726,12 @@ void SketchEditor::projectClick(Vec2 p) {
             }
             break;
         }
+        case kernel::PlanarCurve::Kind::Ellipse:
+            g.type = GeomType::Ellipse;
+            g.c = {c.cx, c.cy};
+            g.a = {c.x0, c.y0};
+            g.r = c.r;
+            break;
         }
         g.external = true;
         const bool exists = std::any_of(m_sketch.geometries().begin(), m_sketch.geometries().end(),
@@ -877,6 +923,10 @@ void SketchEditor::dragTo(Vec2 p) {
         pull({item.ref.geom, Role::Center}, g.c + delta);
         pull({item.ref.geom, Role::Start}, g.a + delta);
         pull({item.ref.geom, Role::End}, g.b + delta);
+    } else if (g.type == GeomType::Ellipse) {
+        const Vec2 delta = p - m_dragStart;
+        pull({item.ref.geom, Role::Center}, g.c + delta);
+        pull({item.ref.geom, Role::Start}, g.a + delta);
     } else if (g.type == GeomType::Spline) {
         // The whole curve moves: its ends through the solver, the fit points with them.
         const Vec2 delta = p - m_dragStart;
@@ -1118,6 +1168,69 @@ void SketchEditor::drawClick(Vec2 p, bool typed) {
         }
         m_clicks.clear();
         resetFields();
+        sketchChanged();
+        return;
+    }
+    case Tool::Ellipse: {
+        if (m_clicks.size() < 2) {
+            if (!m_clicks.empty() && sketch::length(s.pos - m_clicks.front().pos) < 2.0 * pixel()) {
+                return;
+            }
+            m_clicks.push_back(s);
+            refreshPreview();
+            updateStatus();
+            return;
+        }
+        const Snap centre = m_clicks[0];
+        const Snap majorEnd = m_clicks[1];
+        const double minor = ellipseMinor(centre.pos, majorEnd.pos, s.pos);
+        if (minor < 2.0 * pixel()) {
+            return;
+        }
+        pushUndo();
+        const int e = m_sketch.addEllipse(centre.pos, majorEnd.pos, minor);
+        constrainToSnap({e, Role::Center}, centre);
+        constrainToSnap({e, Role::Start}, majorEnd);
+        m_clicks.clear();
+        sketchChanged();
+        return;
+    }
+    case Tool::TwoPointCircle:
+    case Tool::ThreePointCircle: {
+        const std::size_t needed = m_tool == Tool::TwoPointCircle ? 1 : 2;
+        if (m_clicks.size() < needed) {
+            for (const Snap& c : m_clicks) {
+                if (sketch::length(s.pos - c.pos) < 2.0 * pixel()) {
+                    return;
+                }
+            }
+            m_clicks.push_back(s);
+            refreshPreview();
+            updateStatus();
+            return;
+        }
+        std::vector<Snap> on = m_clicks;
+        on.push_back(s);
+        std::vector<Vec2> pts;
+        for (const Snap& q : on) {
+            pts.push_back(q.pos);
+        }
+        const auto circle = circleThrough(pts);
+        if (!circle || circle->second < 2.0 * pixel()) {
+            return;
+        }
+        pushUndo();
+        const int c = m_sketch.addCircle(circle->first, circle->second);
+        for (const Snap& q : on) {
+            if (q.point.valid()) {
+                Constraint k;
+                k.type = ConstraintType::PointOnObject;
+                k.a = q.point;
+                k.b = {c, Role::Edge};
+                tryConstrain(k);
+            }
+        }
+        m_clicks.clear();
         sketchChanged();
         return;
     }
@@ -1802,6 +1915,7 @@ std::optional<Constraint> SketchEditor::dimensionFor(Vec2 cursor) const {
             c.type = ConstraintType::Diameter;
             break;
         case GeomType::Arc:
+        case GeomType::Ellipse:
             c.type = ConstraintType::Radius;
             break;
         default:
@@ -1812,7 +1926,8 @@ std::optional<Constraint> SketchEditor::dimensionFor(Vec2 cursor) const {
         // Circles and arcs count as their centres.
         auto asRef = [this](const Item& item) {
             const GeomType t = m_sketch.geometry(item.ref.geom).type;
-            if (item.kind == Item::Kind::Edge && (t == GeomType::Circle || t == GeomType::Arc)) {
+            if (item.kind == Item::Kind::Edge &&
+                (t == GeomType::Circle || t == GeomType::Arc || t == GeomType::Ellipse)) {
                 return Ref{item.ref.geom, Role::Center};
             }
             return item.ref;
@@ -2609,6 +2724,42 @@ void SketchEditor::refreshPreview() {
                 }
                 field(0, 2.0 * r, " mm", a + Vec2{0.0, r + 20.0 * px});
                 field(1, sides, QString(), a - Vec2{0.0, r + 20.0 * px});
+            }
+            break;
+        }
+        case Tool::Ellipse:
+            if (m_clicks.size() == 1) {
+                line(a, s.pos);
+                hint = formatLength(sketch::length(s.pos - a)) + " mm";
+            } else {
+                kernel::PlanarCurve c;
+                c.kind = kernel::PlanarCurve::Kind::Ellipse;
+                c.cx = a.x;
+                c.cy = a.y;
+                c.x0 = m_clicks[1].pos.x;
+                c.y0 = m_clicks[1].pos.y;
+                c.r = ellipseMinor(a, m_clicks[1].pos, s.pos);
+                add(c);
+                hint = formatLength(c.r) + " mm";
+            }
+            break;
+        case Tool::TwoPointCircle:
+        case Tool::ThreePointCircle: {
+            std::vector<Vec2> pts;
+            for (const Snap& p : m_clicks) {
+                pts.push_back(p.pos);
+            }
+            pts.push_back(s.pos);
+            if (const auto circle = circleThrough(pts)) {
+                kernel::PlanarCurve c;
+                c.kind = kernel::PlanarCurve::Kind::Circle;
+                c.cx = circle->first.x;
+                c.cy = circle->first.y;
+                c.r = circle->second;
+                add(c);
+                hint = "\u2300" + formatLength(2.0 * c.r) + " mm";
+            } else {
+                line(a, s.pos);
             }
             break;
         }

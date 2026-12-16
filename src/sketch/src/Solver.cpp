@@ -111,6 +111,8 @@ template <class T> P<T> pointOf(const Local<T>& g, Role role) {
         return role == Role::Start ? g.a : (role == Role::End ? g.b : g.c);
     case GeomType::Spline:
         return role == Role::End ? g.b : g.a;
+    case GeomType::Ellipse:
+        return role == Role::Start ? g.a : g.c;
     }
     return g.a;
 }
@@ -127,6 +129,8 @@ int parameterCount(GeomType type) {
         return 6;
     case GeomType::Spline:
         return 4; // its ends; the fit points are not solved for
+    case GeomType::Ellipse:
+        return 5;
     }
     return 0;
 }
@@ -144,6 +148,8 @@ std::array<double*, 6> parameterPointers(Geometry& g) {
         return {&g.c.x, &g.c.y, &g.a.x, &g.a.y, &g.b.x, &g.b.y};
     case GeomType::Spline:
         return {&g.a.x, &g.a.y, &g.b.x, &g.b.y, nullptr, nullptr};
+    case GeomType::Ellipse:
+        return {&g.c.x, &g.c.y, &g.a.x, &g.a.y, &g.r, nullptr};
     }
     return {};
 }
@@ -169,6 +175,11 @@ template <class T> Local<T> fromParams(GeomType type, const T* p) {
         g.a = {p[2], p[3]};
         g.b = {p[4], p[5]};
         g.r = len(g.a - g.c);
+        break;
+    case GeomType::Ellipse:
+        g.c = {p[0], p[1]};
+        g.a = {p[2], p[3]};
+        g.r = p[4];
         break;
     }
     return g;
@@ -201,6 +212,15 @@ int residuals(const Constraint& k, const Local<T>* A, const Local<T>* B, const L
         if (B->type == GeomType::Line) {
             const P<T> d = B->b - B->a;
             out[0] = cross(d, p - B->a) / len(d);
+        } else if (B->type == GeomType::Ellipse) {
+            // In the ellipse's axes, squashed along the major axis onto a circle of the
+            // minor radius.
+            const P<T> major = B->a - B->c;
+            const T big = len(major);
+            const P<T> e = p - B->c;
+            const T x = dot(major, e) / big * (B->r / big);
+            const T y = cross(major, e) / big;
+            out[0] = sqrt(x * x + y * y + T(1e-24)) - B->r;
         } else {
             out[0] = len(p - B->c) - B->r;
         }
@@ -781,6 +801,11 @@ bool isEdge(const Sketch& s, Ref r, bool lines, bool curves) {
     return (lines && t == GeomType::Line) || (curves && isCurve(t));
 }
 
+bool isEllipseEdge(const Sketch& s, Ref r) {
+    return r.valid() && r.geom < s.geometryCount() && r.role == Role::Edge &&
+           s.geometry(r.geom).type == GeomType::Ellipse;
+}
+
 } // namespace
 
 bool isValid(const Sketch& s, const Constraint& c) {
@@ -791,7 +816,8 @@ bool isValid(const Sketch& s, const Constraint& c) {
     case CT::Coincident:
         return isPoint(s, c.a) && isPoint(s, c.b) && c.a != c.b && noC;
     case CT::PointOnObject:
-        return isPoint(s, c.a) && isEdge(s, c.b, true, true) && c.a.geom != c.b.geom && noC;
+        return isPoint(s, c.a) && (isEdge(s, c.b, true, true) || isEllipseEdge(s, c.b)) &&
+               c.a.geom != c.b.geom && noC;
     case CT::Horizontal:
     case CT::Vertical:
         return (isEdge(s, c.a, true, false) && noB && noC) ||
@@ -818,7 +844,8 @@ bool isValid(const Sketch& s, const Constraint& c) {
     case CT::Midpoint:
         return isPoint(s, c.a) && isEdge(s, c.b, true, false) && c.a.geom != c.b.geom && noC;
     case CT::Concentric:
-        return isEdge(s, c.a, false, true) && isEdge(s, c.b, false, true) && c.a.geom != c.b.geom && noC;
+        return (isEdge(s, c.a, false, true) || isEllipseEdge(s, c.a)) &&
+               (isEdge(s, c.b, false, true) || isEllipseEdge(s, c.b)) && c.a.geom != c.b.geom && noC;
     case CT::Symmetric:
         return isPoint(s, c.a) && isPoint(s, c.b) && c.a != c.b && isEdge(s, c.c, true, false);
     case CT::Fix:
@@ -838,7 +865,8 @@ bool isValid(const Sketch& s, const Constraint& c) {
                noC;
     case CT::Radius:
     case CT::Diameter:
-        return isEdge(s, c.a, false, true) && noB && noC;
+        // An ellipse's radius is its minor one; its centre to Start sets the major.
+        return (isEdge(s, c.a, false, true) || isEllipseEdge(s, c.a)) && noB && noC;
     case CT::Offset:
         return ((isEdge(s, c.a, true, false) && isEdge(s, c.b, true, false)) ||
                 (isEdge(s, c.a, false, true) && isEdge(s, c.b, false, true))) &&

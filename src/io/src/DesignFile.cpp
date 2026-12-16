@@ -57,12 +57,13 @@ using sketch::ConstraintType;
 using sketch::GeomType;
 using sketch::Role;
 
-constexpr Names<GeomType, 5> kGeomTypes{{{
+constexpr Names<GeomType, 6> kGeomTypes{{{
     {GeomType::Point, "point"},
     {GeomType::Line, "line"},
     {GeomType::Circle, "circle"},
     {GeomType::Arc, "arc"},
     {GeomType::Spline, "spline"},
+    {GeomType::Ellipse, "ellipse"},
 }}};
 
 constexpr Names<Role, 4> kRoles{{{
@@ -229,6 +230,11 @@ Json writeSketch(const features::SketchFeature& f) {
             gj["c"] = vec2(g.c);
             gj["a"] = vec2(g.a);
             gj["b"] = vec2(g.b);
+            break;
+        case GeomType::Ellipse:
+            gj["c"] = vec2(g.c);
+            gj["a"] = vec2(g.a);
+            gj["r"] = g.r;
             break;
         case GeomType::Spline: {
             gj["a"] = vec2(g.a);

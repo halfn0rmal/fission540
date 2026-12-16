@@ -50,6 +50,9 @@ public:
         CenterArc,
         TangentArc,
         ThreePointRectangle,
+        Ellipse,
+        TwoPointCircle,
+        ThreePointCircle,
     };
 
     SketchEditor(viewer::OcctViewport* viewport, QWidget* dialogParent, kernel::Plane plane,

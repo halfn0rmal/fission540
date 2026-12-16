@@ -38,6 +38,7 @@ struct PlanarCurve {
         Circle,    // centre (cx, cy), radius r
         Arc,       // centre (cx, cy), radius r, counter-clockwise from (x0, y0) to (x1, y1)
         Spline,    // smooth through `points` (u, v pairs); `closed` joins the last to the first
+        Ellipse,   // centre (cx, cy), major axis ending at (x0, y0), minor radius r
     };
     Kind kind = Kind::Line;
     double x0 = 0.0;

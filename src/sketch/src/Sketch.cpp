@@ -17,6 +17,19 @@ std::vector<Vec2> Geometry::splinePoints() const {
     return pts;
 }
 
+std::vector<Vec2> sampleEllipse(Vec2 c, Vec2 a, double r, int count) {
+    const Vec2 major = a - c;
+    const double big = length(major);
+    const Vec2 u = big > 0.0 ? major * (1.0 / big) : Vec2{1.0, 0.0};
+    const Vec2 v{-u.y, u.x};
+    std::vector<Vec2> out;
+    for (int i = 0; i <= count; ++i) {
+        const double t = 2.0 * 3.14159265358979323846 * i / count;
+        out.push_back(c + u * (big * std::cos(t)) + v * (r * std::sin(t)));
+    }
+    return out;
+}
+
 std::vector<Vec2> sampleSpline(const std::vector<Vec2>& points, bool closed, int perSpan) {
     const auto n = static_cast<int>(points.size());
     if (n < 2) {
@@ -65,6 +78,7 @@ std::vector<Vec2> sampleSpline(const std::vector<Vec2>& points, bool closed, int
 double Geometry::radius() const {
     switch (type) {
     case GeomType::Circle:
+    case GeomType::Ellipse:
         return r;
     case GeomType::Arc:
         return length(a - c);
@@ -112,6 +126,16 @@ int Sketch::addSpline(const std::vector<Vec2>& points, bool closed, bool constru
     g.a = points.front();
     g.b = closed ? points.front() : points.back();
     g.fit.assign(points.begin() + 1, closed ? points.end() : points.end() - 1);
+    g.construction = construction;
+    return addGeometry(g);
+}
+
+int Sketch::addEllipse(Vec2 centre, Vec2 majorEnd, double minorRadius, bool construction) {
+    Geometry g;
+    g.type = GeomType::Ellipse;
+    g.c = centre;
+    g.a = majorEnd;
+    g.r = minorRadius;
     g.construction = construction;
     return addGeometry(g);
 }
@@ -239,6 +263,8 @@ Vec2 Sketch::point(Ref ref) const {
             return g.b;
         }
         return g.c;
+    case GeomType::Ellipse:
+        return ref.role == Role::Start ? g.a : g.c;
     case GeomType::Spline:
         if (ref.role == Role::End) {
             return g.b;
@@ -272,6 +298,14 @@ void Sketch::setPoint(Ref ref, Vec2 p) {
             g.c = p;
         }
         return;
+    case GeomType::Ellipse:
+        if (ref.role == Role::Start) {
+            g.a = p;
+        } else {
+            g.a = g.a + (p - g.c);
+            g.c = p;
+        }
+        return;
     case GeomType::Spline:
         if (ref.role == Role::End && !g.closed) {
             g.b = p;
@@ -297,6 +331,8 @@ std::vector<Role> Sketch::pointRoles(GeomType type) {
         return {Role::Center, Role::Start, Role::End};
     case GeomType::Spline:
         return {Role::Start, Role::End};
+    case GeomType::Ellipse:
+        return {Role::Center, Role::Start};
     }
     return {};
 }

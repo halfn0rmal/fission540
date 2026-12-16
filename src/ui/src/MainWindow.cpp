@@ -655,6 +655,11 @@ void MainWindow::createSketchToolbar() {
     QAction* tangentArc = tool(tr("Tangent Arc"), QKeySequence(), SketchEditor::Tool::TangentArc, "tangentArc");
     QAction* threePointRect =
         tool(tr("3-Point Rectangle"), QKeySequence(), SketchEditor::Tool::ThreePointRectangle, "threePointRectangle");
+    QAction* ellipse = tool(tr("Ellipse"), QKeySequence(), SketchEditor::Tool::Ellipse, "ellipse");
+    QAction* twoPointCircle =
+        tool(tr("2-Point Circle"), QKeySequence(), SketchEditor::Tool::TwoPointCircle, "twoPointCircle");
+    QAction* threePointCircle =
+        tool(tr("3-Point Circle"), QKeySequence(), SketchEditor::Tool::ThreePointCircle, "threePointCircle");
     QAction* sketchFillet = tool(tr("Fillet"), QKeySequence(), SketchEditor::Tool::Fillet, "sketchFillet");
     QAction* mirror = tool(tr("Mirror"), QKeySequence(), SketchEditor::Tool::Mirror, "mirror");
 
@@ -737,8 +742,15 @@ void MainWindow::createSketchToolbar() {
     arcMenu->addAction(arc);
     arcMenu->addAction(centerArc);
     arcMenu->addAction(tangentArc);
-    ribbon.group(tr("CREATE"), {line, rectangle, circle, arc, polygon, slot, spline, offset, mirror, project, dimension},
-                 {line, rectangleMenu->menuAction(), circle, arcMenu->menuAction(), polygon, slot, spline, point, nullptr,
+    auto* circleMenu = new QMenu(tr("Circle"), this);
+    circleMenu->setIcon(icon("circle"));
+    circleMenu->addAction(circle);
+    circleMenu->addAction(twoPointCircle);
+    circleMenu->addAction(threePointCircle);
+    ribbon.group(tr("CREATE"),
+                 {line, rectangle, circle, arc, polygon, slot, spline, offset, mirror, project, dimension},
+                 {line, rectangleMenu->menuAction(), circleMenu->menuAction(), arcMenu->menuAction(), polygon, ellipse,
+                  slot, spline, point, nullptr,
                   offset,
                   mirror, nullptr, projectMenu->menuAction(), nullptr, dimension});
     ribbon.group(tr("MODIFY"), {sketchFillet, trim, extend, construction},

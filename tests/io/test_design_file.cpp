@@ -13,6 +13,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <numbers>
 
 using namespace fission;
 using Catch::Matchers::WithinRel;
@@ -125,4 +126,32 @@ TEST_CASE("Design files: saving to disk, and bad input", "[io][design]") {
         R"({"format": "fission540-design", "version": 1, "nextId": 2, "features": [{"type": "wormhole", "id": "f1", "name": "W"}]})",
         empty));
     CHECK_THROWS(io::loadDesign("/nonexistent/path.f540", empty));
+}
+
+TEST_CASE("Ellipses are saved, loaded and extruded", "[io][design]") {
+    core::Document doc;
+    sketch::Sketch s;
+    s.addEllipse({0, 0}, {15, 0}, 5);
+    auto sketchFeature =
+        std::make_unique<features::SketchFeature>(doc.nextFeatureId(), "Sketch1", kernel::Plane::xy(), "XY");
+    sketchFeature->setSketch(s);
+    const std::string sketchId = sketchFeature->id();
+    doc.timeline().insert(std::move(sketchFeature));
+    features::ExtrudeFeature::Params p;
+    p.sketchId = sketchId;
+    p.profiles = {{0.0, 0.0}};
+    p.distance = 2.0;
+    doc.timeline().insert(std::make_unique<features::ExtrudeFeature>(doc.nextFeatureId(), "Extrude1", p));
+    doc.recompute();
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(std::numbers::pi * 15.0 * 5.0 * 2.0, 1e-6));
+
+    const std::string text = io::designToJson(doc);
+    core::Document loaded;
+    io::designFromJson(text, loaded);
+    loaded.recompute();
+    const auto& b = static_cast<const features::SketchFeature&>(loaded.timeline().at(0));
+    CHECK(b.sketch().geometries().back().type == sketch::GeomType::Ellipse);
+    CHECK(b.sketch().geometries().back().r == 5.0);
+    CHECK(io::designToJson(loaded) == text);
+    CHECK_THAT(kernel::volume(loaded.body()), WithinRel(kernel::volume(doc.body()), 1e-12));
 }

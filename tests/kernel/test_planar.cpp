@@ -146,3 +146,30 @@ TEST_CASE("Project a holed plate's faces onto a sketch plane", "[kernel][planar]
     REQUIRE(again.size() == 2);
     CHECK_THAT(again[0].area, WithinRel(800.0 - std::numbers::pi * 25.0, 1e-6));
 }
+
+TEST_CASE("An ellipse is a profile, whichever axis is longer", "[kernel][planar]") {
+    PlanarCurve e;
+    e.kind = PlanarCurve::Kind::Ellipse;
+    e.cx = 10.0;
+    e.cy = 5.0;
+    // Major axis tilted 30 degrees, 20 long; minor radius 8.
+    e.x0 = 10.0 + 20.0 * std::cos(std::numbers::pi / 6.0);
+    e.y0 = 5.0 + 20.0 * std::sin(std::numbers::pi / 6.0);
+    e.r = 8.0;
+    auto profiles = buildProfiles(Plane::xy(), {e});
+    REQUIRE(profiles.size() == 1);
+    CHECK_THAT(profiles[0].area, WithinRel(std::numbers::pi * 20.0 * 8.0, 1e-6));
+    // A point along the tilted major axis is inside; one along the untilted x axis at 19 is not.
+    CHECK(findProfile(Plane::xy(), profiles, 10.0 + 18.0 * std::cos(std::numbers::pi / 6.0),
+                      5.0 + 18.0 * std::sin(std::numbers::pi / 6.0)) == 0);
+    CHECK(findProfile(Plane::xy(), profiles, 10.0, 5.0 + 19.0) == -1);
+
+    // The "minor" radius larger than the axis: the axes swap but the shape is the same.
+    e.x0 = 10.0 + 8.0;
+    e.y0 = 5.0;
+    e.r = 20.0;
+    profiles = buildProfiles(Plane::xy(), {e});
+    REQUIRE(profiles.size() == 1);
+    CHECK_THAT(profiles[0].area, WithinRel(std::numbers::pi * 20.0 * 8.0, 1e-6));
+    CHECK(findProfile(Plane::xy(), profiles, 10.0, 5.0 + 19.0) == 0);
+}

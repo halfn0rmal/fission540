@@ -18,6 +18,9 @@ double length(Vec2 v);
 
 // Points along a smooth curve through `points` (centripetal Catmull-Rom; closed wraps
 // around), `perSpan` per gap between neighbours. For drawing and picking.
+// Points around an ellipse (centre c, major axis end a, minor radius r), counter-clockwise
+// from `a`, closed (the last point repeats the first).
+std::vector<Vec2> sampleEllipse(Vec2 c, Vec2 a, double r, int count = 96);
 std::vector<Vec2> sampleSpline(const std::vector<Vec2>& points, bool closed, int perSpan = 16);
 
 enum class GeomType {
@@ -26,6 +29,7 @@ enum class GeomType {
     Circle,
     Arc,
     Spline,
+    Ellipse,
 };
 
 // Which part of a geometry a constraint refers to: the curve itself, or one of its points.
@@ -44,6 +48,8 @@ struct Geometry {
     // Spline: a smooth curve from a through the `fit` points to b; closed, it runs from a
     // through `fit` back to a (b is kept equal to a). Only a and b take constraints; the
     // fit points stay where they are put, as Fusion's do until constrained.
+    // Ellipse: centre c, a the end of its major axis (Start), r the minor radius; the
+    // minor axis is perpendicular to the major one.
     Vec2 a;
     Vec2 b;
     Vec2 c;
@@ -56,7 +62,7 @@ struct Geometry {
     // moves it. Projected curves still bound profiles unless marked construction.
     bool external = false;
 
-    [[nodiscard]] double radius() const; // Circle: r; Arc: |a - c|
+    [[nodiscard]] double radius() const; // Circle: r; Arc: |a - c|; Ellipse: minor radius
     // Spline: every point it passes through, in order (a, fit..., then b if open).
     [[nodiscard]] std::vector<Vec2> splinePoints() const;
 };
@@ -141,6 +147,8 @@ public:
     int addArc(Vec2 centre, Vec2 start, Vec2 end, bool construction = false);
     // A spline through `points` (at least two; three for a closed one).
     int addSpline(const std::vector<Vec2>& points, bool closed = false, bool construction = false);
+    // An ellipse around `centre`, its major axis ending at `majorEnd`.
+    int addEllipse(Vec2 centre, Vec2 majorEnd, double minorRadius, bool construction = false);
     int addGeometry(const Geometry& geometry);
 
     // Appends without checking; see solver.h for checked addition.
