@@ -971,7 +971,8 @@ int main(int argc, char* argv[]) {
         QLineEdit* lengthEdit = threadPanel->findChildren<QDoubleSpinBox*>().at(1)->findChild<QLineEdit*>();
         lengthEdit->selectAll();
         QTest::keyClicks(lengthEdit, "wall / 4");
-        QTest::keyClick(lengthEdit, Qt::Key_Tab);
+        // What Tab does when the box has focus (the test window may not get it).
+        static_cast<QAbstractSpinBox*>(lengthEdit->parentWidget())->interpretText();
         QTest::qWait(600);
         const QString shown = lengthEdit->text();
         screenshot("9p-thread");
@@ -987,7 +988,7 @@ int main(int argc, char* argv[]) {
                     linked.count("Length") != 0 ? linked.at("Length").c_str() : "NOT LINKED",
                     threadFeature != nullptr ? threadFeature->params().length : -1.0);
         ok = ok && last.typeName() == "Thread" && last.state() == core::FeatureState::Ok &&
-             size.startsWith("M10 x 1.5") && removed > 60.0 && removed < 130.0 && shown.startsWith("wall / 4") &&
+             size.startsWith("M10 x 1.5") && removed > 60.0 && removed < 130.0 && shown == "wall / 4" &&
              linked.count("Length") != 0 && linked.at("Length") == "wall / 4" && threadFeature != nullptr &&
              near(threadFeature->params().length, 7.1, 1e-9);
     }

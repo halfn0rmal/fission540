@@ -32,6 +32,8 @@ public:
 
     QDoubleSpinBox* addLength(const QString& label, double value, double minimum = -1.0e6);
     QDoubleSpinBox* addAngle(const QString& label, double value);
+    // A plain number with no unit (a scale factor, a count of turns).
+    QDoubleSpinBox* addNumber(const QString& label, double value, double minimum = -1.0e6);
     QComboBox* addChoice(const QString& label, const QStringList& items, int current = 0);
     QSpinBox* addCount(const QString& label, int value, int minimum = 1, int maximum = 500);
     // Number fields holding expressions (by their label), for features to keep linked to

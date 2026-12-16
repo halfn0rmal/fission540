@@ -76,7 +76,17 @@ core::ValueLookup& lookup() {
 // design's parameters when entered, as Fusion's value boxes do.
 class ExpressionSpinBox : public QDoubleSpinBox {
 public:
-    using QDoubleSpinBox::QDoubleSpinBox;
+    ExpressionSpinBox() {
+        connect(this, &QDoubleSpinBox::valueChanged, this, [this] { refreshUnit(); });
+        connect(this, &QAbstractSpinBox::editingFinished, this, [this] { refreshUnit(); });
+    }
+
+    // The unit shown after plain numbers; an expression is shown alone, as in Fusion
+    // ("wall / 4", not "wall / 4 mm"), with its value in the tooltip.
+    void setUnit(const QString& unit) {
+        m_unit = unit;
+        refreshUnit();
+    }
 
     // What was typed, if it was an expression and still gives the value shown.
     [[nodiscard]] QString expression() const {
@@ -90,15 +100,26 @@ public:
         if (const auto v = core::evaluate(text.toStdString(), lookup())) {
             m_typed = text;
             setValue(*v);
+            refreshUnit();
             lineEdit()->setText(prefix() + textFromValue(value()) + suffix());
+        }
+    }
+
+    void refreshUnit() {
+        const bool linked = !expression().isEmpty();
+        const QString want = linked ? QString() : m_unit;
+        setToolTip(linked ? QStringLiteral("= %1%2").arg(QDoubleSpinBox::textFromValue(value()), m_unit) : QString());
+        if (suffix() != want) {
+            setSuffix(want);
         }
     }
 
 protected:
     [[nodiscard]] QString stripped(const QString& text) const {
         QString t = text.trimmed();
-        if (!suffix().isEmpty() && t.endsWith(suffix().trimmed())) {
-            t.chop(suffix().trimmed().size());
+        const QString unit = m_unit.trimmed();
+        if (!unit.isEmpty() && t.endsWith(unit)) {
+            t.chop(unit.size());
         }
         return t.trimmed();
     }
@@ -129,6 +150,7 @@ protected:
 
 private:
     mutable QString m_typed;
+    QString m_unit;
 };
 
 } // namespace
@@ -139,7 +161,7 @@ QDoubleSpinBox* FeaturePanel::addLength(const QString& label, double value, doub
     auto* box = new ExpressionSpinBox();
     box->setRange(minimum, 1.0e6);
     box->setDecimals(3);
-    box->setSuffix(" mm");
+    box->setUnit(" mm");
     box->setProperty("field", label);
     box->setValue(value);
     box->setKeyboardTracking(false);
@@ -153,13 +175,19 @@ QDoubleSpinBox* FeaturePanel::addAngle(const QString& label, double value) {
     auto* box = new ExpressionSpinBox();
     box->setRange(-360.0, 360.0);
     box->setDecimals(2);
-    box->setSuffix(QString::fromUtf8(" \xC2\xB0"));
+    box->setUnit(QString::fromUtf8(" \xC2\xB0"));
     box->setProperty("field", label);
     box->setValue(value);
     box->setKeyboardTracking(false);
     box->setMinimumWidth(120);
     connect(box, &QDoubleSpinBox::valueChanged, this, &FeaturePanel::changed);
     addRow(label, box);
+    return box;
+}
+
+QDoubleSpinBox* FeaturePanel::addNumber(const QString& label, double value, double minimum) {
+    QDoubleSpinBox* box = addLength(label, value, minimum);
+    static_cast<ExpressionSpinBox*>(box)->setUnit(QString());
     return box;
 }
 

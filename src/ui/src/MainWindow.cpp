@@ -3238,8 +3238,7 @@ void MainWindow::startScale(const std::string& editFeatureId) {
     m_extrudeParams = {};
     m_panel = new FeaturePanel(this, tr("Scale"));
     m_panelSelection = m_panel->addSelection(tr("Bodies"));
-    m_panelSize = m_panel->addLength(tr("Scale factor"), m_scaleParams.factor, 0.001);
-    m_panelSize->setSuffix(QString());
+    m_panelSize = m_panel->addNumber(tr("Scale factor"), m_scaleParams.factor, 0.001);
     m_panelSize->setSingleStep(0.1);
     m_panelChoices = {m_panel->addChoice(tr("About"), {tr("The bodies' middle"), tr("The origin")},
                                          m_scaleParams.aboutOrigin ? 1 : 0)};
@@ -3292,11 +3291,10 @@ void MainWindow::startCoil(const std::string& editFeatureId) {
     m_panel = new FeaturePanel(this, tr("Coil"));
     m_panelSelection = m_panel->addSelection(tr("Circle"));
     m_panelLengths = {
-        m_panel->addLength(tr("Revolutions"), m_coilParams.turns, 0.1),
+        m_panel->addNumber(tr("Revolutions"), m_coilParams.turns, 0.1),
         m_panel->addLength(tr("Height"), m_coilParams.height),
         m_panel->addLength(tr("Section size"), m_coilParams.section, 0.01),
     };
-    m_panelLengths[0]->setSuffix(QString());
     m_panelOperation = m_panel->addChoice(tr("Operation"), {tr("Join"), tr("Cut"), tr("Intersect"), tr("New body")},
                                           static_cast<int>(m_coilParams.operation));
     openCommandPanel();
