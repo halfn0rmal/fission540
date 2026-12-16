@@ -478,6 +478,33 @@ const QHash<QString, Draw>& drawings() {
             p.drawPolygon(inner);
             p.setBrush(Qt::NoBrush);
         };
+        d["centerArc"] = [](QPainter& p) {
+            p.setPen(pen(kInk, 2.0));
+            p.drawArc(QRectF(5, 5, 22, 22), 0, 120 * 16);
+            p.setPen(pen(kOrange, 1.0, Qt::DashLine));
+            p.drawLine(QPointF(16, 16), QPointF(27, 16));
+            p.drawLine(QPointF(16, 16), QPointF(10.5, 6.5));
+            dot(p, {16, 16});
+            dot(p, {27, 16});
+            dot(p, {10.5, 6.5});
+        };
+        d["tangentArc"] = [](QPainter& p) {
+            p.setPen(pen(kInk, 2.0));
+            p.drawLine(QPointF(3, 24), QPointF(14, 24));
+            QPainterPath arc;
+            arc.moveTo(14, 24);
+            arc.cubicTo(24, 24, 28, 16, 26, 6);
+            p.drawPath(arc);
+            dot(p, {14, 24});
+            dot(p, {26, 6});
+        };
+        d["threePointRectangle"] = [](QPainter& p) {
+            p.setPen(pen(kInk, 2.0));
+            p.drawPolygon(QPolygonF{{4, 20}, {18, 6}, {28, 16}, {14, 30}});
+            dot(p, {4, 20});
+            dot(p, {18, 6});
+            dot(p, {28, 16});
+        };
         d["pipe"] = [](QPainter& p) {
             // A bent tube with its round open end.
             QPainterPath path;

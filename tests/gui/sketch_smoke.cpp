@@ -435,7 +435,23 @@ int main(int argc, char* argv[]) {
     for (const auto& [x, y] : {std::pair{-60.0, 50.0}, {-45.0, 62.0}, {-28.0, 54.0}, {-42.0, 45.0}, {-60.0, 50.0}}) {
         click(at(x, y));
     }
-    trigger("Line"); // leave the spline tool
+    // 3-Point Rectangle (a closed region), a line with a tangent arc off its end, and a
+    // centre-point arc: both arcs of radius 6.
+    trigger("3-Point Rectangle");
+    click(at(-80, -10));
+    click(at(-65, -10));
+    click(at(-70, -2));
+    trigger("Line");
+    click(at(-95, 30));
+    click(at(-85, 30));
+    trigger("Tangent Arc");
+    click(at(-85, 30));
+    click(at(-85, 42));
+    trigger("Center Point Arc");
+    click(at(-90, -30));
+    click(at(-84, -30));
+    click(at(-90, -24));
+    trigger("Line"); // leave the arc tools
     window->viewport()->fitAll();
     screenshot("7b-sketch-tools");
     clickFinish();
@@ -452,16 +468,26 @@ int main(int argc, char* argv[]) {
         }
         int splines = 0;
         int offsets = 0;
+        int sixes = 0;
+        int tangents = 0;
+        for (const auto& g : tools.sketch().geometries()) {
+            sixes += g.type == sketch::GeomType::Arc && near(g.radius(), 6.0, 0.03) ? 1 : 0; // clicked, so roughly
+        }
+        for (const auto& c : tools.sketch().constraints()) {
+            tangents += c.type == sketch::ConstraintType::Tangent && c.b.role != sketch::Role::Edge ? 1 : 0;
+        }
         for (const auto& g : tools.sketch().geometries()) {
             splines += g.type == sketch::GeomType::Spline && g.closed ? 1 : 0;
         }
         for (const auto& c : tools.sketch().constraints()) {
             offsets += c.type == sketch::ConstraintType::Offset ? 1 : 0;
         }
-        std::printf("sketch tools: %zu profiles (expected 5), fillet arcs %d (1), slot arcs %d (2), closed splines %d "
+        std::printf("new arcs: %d of radius 6 (2), end-point tangents %d (>= 1)\n", sixes, tangents);
+        ok = ok && sixes == 2 && tangents >= 1;
+        std::printf("sketch tools: %zu profiles (expected 6), fillet arcs %d (1), slot arcs %d (2), closed splines %d "
                     "(1), offset constraints %d (4)\n",
                     tools.profiles().size(), filletArcs, slotArcs, splines, offsets);
-        ok = ok && tools.profiles().size() == 5 && filletArcs == 1 && slotArcs == 2 && splines == 1 && offsets == 4;
+        ok = ok && tools.profiles().size() == 6 && filletArcs == 1 && slotArcs == 2 && splines == 1 && offsets == 4;
     }
 
     // Offset Plane 25 mm above XY, a sketch on it with two points, through-all holes down

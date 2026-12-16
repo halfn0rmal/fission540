@@ -650,6 +650,10 @@ void MainWindow::createSketchToolbar() {
     QAction* slot = tool(tr("Slot"), QKeySequence(), SketchEditor::Tool::Slot, "slot");
     QAction* spline = tool(tr("Spline"), QKeySequence(), SketchEditor::Tool::Spline, "spline");
     QAction* offset = tool(tr("Offset"), QKeySequence(Qt::Key_O), SketchEditor::Tool::Offset, "offset");
+    QAction* centerArc = tool(tr("Center Point Arc"), QKeySequence(), SketchEditor::Tool::CenterArc, "centerArc");
+    QAction* tangentArc = tool(tr("Tangent Arc"), QKeySequence(), SketchEditor::Tool::TangentArc, "tangentArc");
+    QAction* threePointRect =
+        tool(tr("3-Point Rectangle"), QKeySequence(), SketchEditor::Tool::ThreePointRectangle, "threePointRectangle");
     QAction* sketchFillet = tool(tr("Fillet"), QKeySequence(), SketchEditor::Tool::Fillet, "sketchFillet");
     QAction* mirror = tool(tr("Mirror"), QKeySequence(), SketchEditor::Tool::Mirror, "mirror");
 
@@ -726,8 +730,15 @@ void MainWindow::createSketchToolbar() {
     rectangleMenu->setIcon(icon("rectangle"));
     rectangleMenu->addAction(rectangle);
     rectangleMenu->addAction(centerRectangle);
+    rectangleMenu->addAction(threePointRect);
+    auto* arcMenu = new QMenu(tr("Arc"), this);
+    arcMenu->setIcon(icon("arc"));
+    arcMenu->addAction(arc);
+    arcMenu->addAction(centerArc);
+    arcMenu->addAction(tangentArc);
     ribbon.group(tr("CREATE"), {line, rectangle, circle, arc, polygon, slot, spline, offset, mirror, project, dimension},
-                 {line, rectangleMenu->menuAction(), circle, arc, polygon, slot, spline, point, nullptr, offset,
+                 {line, rectangleMenu->menuAction(), circle, arcMenu->menuAction(), polygon, slot, spline, point, nullptr,
+                  offset,
                   mirror, nullptr, projectMenu->menuAction(), nullptr, dimension});
     ribbon.group(tr("MODIFY"), {sketchFillet, trim, extend, construction},
                  {sketchFillet, trim, extend, nullptr, construction, remove});

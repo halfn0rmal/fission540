@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 #include <map>
 #include <numbers>
 
@@ -49,6 +50,52 @@ Vec2 normalised(Vec2 v) {
 Vec2 leftNormal(Vec2 d) {
     const Vec2 n = normalised(d);
     return {-n.y, n.x};
+}
+
+// An arc as the editor builds it: centre and its counter-clockwise ends.
+struct ArcPlan {
+    Vec2 c;
+    Vec2 a;
+    Vec2 b;
+    bool startAtA = true; // whether the first click is the arc's start (else its end)
+};
+
+// The arc from `p` leaving along `t` and passing through `q`, if it bends at all.
+std::optional<ArcPlan> tangentArc(Vec2 p, Vec2 t, Vec2 q) {
+    const Vec2 n = leftNormal(t);
+    const Vec2 d = q - p;
+    const double denom = 2.0 * dot(d, n);
+    if (std::abs(denom) < 1e-9 * std::max(1.0, sketch::length(d))) {
+        return std::nullopt;
+    }
+    const double r = dot(d, d) / denom; // signed: positive turns left
+    const Vec2 c = p + n * r;
+    if (r > 0.0) {
+        return ArcPlan{c, p, q, true}; // turning left: counter-clockwise from p
+    }
+    return ArcPlan{c, q, p, false};
+}
+
+// The arc round `c` from `start` towards where `towards` lies (the shorter way round).
+ArcPlan centreArc(Vec2 c, Vec2 start, Vec2 towards) {
+    const Vec2 end = c + normalised(towards - c) * sketch::length(start - c);
+    if (cross(start - c, towards - c) >= 0.0) {
+        return {c, start, end, true};
+    }
+    return {c, end, start, false};
+}
+
+kernel::PlanarCurve arcCurve(const ArcPlan& a) {
+    kernel::PlanarCurve k;
+    k.kind = kernel::PlanarCurve::Kind::Arc;
+    k.cx = a.c.x;
+    k.cy = a.c.y;
+    k.r = sketch::length(a.a - a.c);
+    k.x0 = a.a.x;
+    k.y0 = a.a.y;
+    k.x1 = a.b.x;
+    k.y1 = a.b.y;
+    return k;
 }
 
 // Whether angle `t` lies on the counter-clockwise sweep from `a0` to `a1`.
@@ -193,6 +240,17 @@ QString toolHint(SketchEditor::Tool tool, std::size_t clicks) {
     case T::Polygon:
         return clicks == 0 ? QObject::tr("Polygon: click the centre")
                            : QObject::tr("Polygon: click a corner, or type the diameter (Tab: number of sides) and Enter");
+    case T::CenterArc:
+        return clicks == 0   ? QObject::tr("Center Point Arc: click the centre")
+               : clicks == 1 ? QObject::tr("Center Point Arc: click the start point")
+                             : QObject::tr("Center Point Arc: click the end point");
+    case T::TangentArc:
+        return clicks == 0 ? QObject::tr("Tangent Arc: click the end of a line or arc")
+                           : QObject::tr("Tangent Arc: click where the arc ends");
+    case T::ThreePointRectangle:
+        return clicks == 0   ? QObject::tr("3-Point Rectangle: click the first corner")
+               : clicks == 1 ? QObject::tr("3-Point Rectangle: click the second corner (sets the direction)")
+                             : QObject::tr("3-Point Rectangle: click to set the width");
     case T::Offset:
         return clicks == 0 ? QObject::tr("Offset: click a curve (its connected chain is offset)")
                            : QObject::tr("Offset: click to place, or type the distance and Enter");
@@ -697,6 +755,23 @@ void SketchEditor::onReleased(QPointF /*uv*/, Qt::MouseButton button, Qt::Keyboa
     m_dragItem.reset();
 }
 
+std::optional<Vec2> SketchEditor::tangentAt(Ref end) const {
+    if (!end.valid()) {
+        return std::nullopt;
+    }
+    const sketch::Geometry& g = m_sketch.geometry(end.geom);
+    if (g.type == GeomType::Line) {
+        // Leaving the line at that end, carrying on its direction.
+        return end.role == Role::End ? g.b - g.a : g.a - g.b;
+    }
+    if (g.type == GeomType::Arc) {
+        const Vec2 p = end.role == Role::End ? g.b : g.a;
+        const Vec2 ccw{-(p.y - g.c.y), p.x - g.c.x};
+        return end.role == Role::End ? ccw : ccw * -1.0;
+    }
+    return std::nullopt;
+}
+
 double SketchEditor::offsetDistance(Vec2 cursor) const {
     const int side = sketch::chainSide(m_sketch, m_offsetChain, cursor);
     if (const auto typed = fieldValue(0)) {
@@ -1043,6 +1118,115 @@ void SketchEditor::drawClick(Vec2 p, bool typed) {
         }
         m_clicks.clear();
         resetFields();
+        sketchChanged();
+        return;
+    }
+    case Tool::CenterArc: {
+        if (m_clicks.size() < 2) {
+            if (!m_clicks.empty() && sketch::length(s.pos - m_clicks.front().pos) < 2.0 * pixel()) {
+                return;
+            }
+            m_clicks.push_back(s);
+            refreshPreview();
+            updateStatus();
+            return;
+        }
+        const Snap centre = m_clicks[0];
+        const Snap start = m_clicks[1];
+        if (sketch::length(s.pos - centre.pos) < 2.0 * pixel()) {
+            return;
+        }
+        const ArcPlan plan = centreArc(centre.pos, start.pos, s.pos);
+        pushUndo();
+        const int arc = m_sketch.addArc(plan.c, plan.a, plan.b);
+        constrainToSnap({arc, Role::Center}, centre);
+        constrainToSnap({arc, plan.startAtA ? Role::Start : Role::End}, start);
+        constrainToSnap({arc, plan.startAtA ? Role::End : Role::Start}, s);
+        m_clicks.clear();
+        sketchChanged();
+        return;
+    }
+    case Tool::TangentArc: {
+        if (m_clicks.empty()) {
+            // It starts at the end of a line or arc, carrying on its direction.
+            const bool curveEnd = s.point.valid() && (s.point.role == Role::Start || s.point.role == Role::End) &&
+                                  (m_sketch.geometry(s.point.geom).type == GeomType::Line ||
+                                   m_sketch.geometry(s.point.geom).type == GeomType::Arc);
+            if (!curveEnd) {
+                emit statusChanged(tr("Tangent Arc: click the end of a line or arc"));
+                return;
+            }
+            m_clicks.push_back(s);
+            refreshPreview();
+            updateStatus();
+            return;
+        }
+        const Snap from = m_clicks.front();
+        const auto direction = tangentAt(from.point);
+        const auto plan = direction ? tangentArc(from.pos, *direction, s.pos) : std::nullopt;
+        if (!plan) {
+            return; // straight ahead: that would be a line
+        }
+        pushUndo();
+        const int arc = m_sketch.addArc(plan->c, plan->a, plan->b);
+        const Ref startRef{arc, plan->startAtA ? Role::Start : Role::End};
+        constrainToSnap(startRef, from);
+        constrainToSnap({arc, plan->startAtA ? Role::End : Role::Start}, s);
+        Constraint tangent;
+        tangent.type = ConstraintType::Tangent;
+        if (m_sketch.geometry(from.point.geom).type == GeomType::Line) {
+            tangent.a = {from.point.geom, Role::Edge}; // the end-point form
+            tangent.b = startRef;
+        } else {
+            tangent.a = {from.point.geom, Role::Edge};
+            tangent.b = {arc, Role::Edge};
+        }
+        tryConstrain(tangent);
+        // Carry on: the next tangent arc starts where this one ended.
+        m_clicks = {Snap{m_sketch.point({arc, plan->startAtA ? Role::End : Role::Start}),
+                         {arc, plan->startAtA ? Role::End : Role::Start}, {}}};
+        sketchChanged();
+        return;
+    }
+    case Tool::ThreePointRectangle: {
+        if (m_clicks.size() < 2) {
+            if (!m_clicks.empty() && sketch::length(s.pos - m_clicks.front().pos) < 2.0 * pixel()) {
+                return;
+            }
+            m_clicks.push_back(s);
+            refreshPreview();
+            updateStatus();
+            return;
+        }
+        const Vec2 p0 = m_clicks[0].pos;
+        const Vec2 p1 = m_clicks[1].pos;
+        const double w = dot(s.pos - p0, leftNormal(p1 - p0));
+        if (std::abs(w) < 2.0 * pixel()) {
+            return;
+        }
+        const Vec2 n = leftNormal(p1 - p0) * w;
+        pushUndo();
+        const int l[4] = {m_sketch.addLine(p0, p1), m_sketch.addLine(p1, p1 + n), m_sketch.addLine(p1 + n, p0 + n),
+                          m_sketch.addLine(p0 + n, p0)};
+        for (int i = 0; i < 4; ++i) {
+            Constraint c;
+            c.type = ConstraintType::Coincident;
+            c.a = {l[i], Role::End};
+            c.b = {l[(i + 1) % 4], Role::Start};
+            tryConstrain(c);
+        }
+        for (const auto& [type, a, b] : {std::tuple{ConstraintType::Perpendicular, 0, 1},
+                                         std::tuple{ConstraintType::Parallel, 0, 2},
+                                         std::tuple{ConstraintType::Parallel, 1, 3}}) {
+            Constraint c;
+            c.type = type;
+            c.a = {l[a], Role::Edge};
+            c.b = {l[b], Role::Edge};
+            tryConstrain(c);
+        }
+        constrainToSnap({l[0], Role::Start}, m_clicks[0]);
+        constrainToSnap({l[0], Role::End}, m_clicks[1]);
+        m_clicks.clear();
         sketchChanged();
         return;
     }
@@ -2428,6 +2612,36 @@ void SketchEditor::refreshPreview() {
             }
             break;
         }
+        case Tool::CenterArc:
+            if (m_clicks.size() == 1) {
+                line(a, s.pos);
+                hint = "R" + formatLength(sketch::length(s.pos - a)) + " mm";
+            } else {
+                add(arcCurve(centreArc(a, m_clicks[1].pos, s.pos)));
+            }
+            break;
+        case Tool::TangentArc:
+            if (const auto direction = tangentAt(m_clicks.front().point)) {
+                if (const auto plan = tangentArc(a, *direction, s.pos)) {
+                    add(arcCurve(*plan));
+                    hint = "R" + formatLength(sketch::length(plan->a - plan->c)) + " mm";
+                } else {
+                    line(a, s.pos);
+                }
+            }
+            break;
+        case Tool::ThreePointRectangle:
+            if (m_clicks.size() == 1) {
+                line(a, s.pos);
+            } else {
+                const Vec2 p1 = m_clicks[1].pos;
+                const Vec2 n = leftNormal(p1 - a) * dot(s.pos - a, leftNormal(p1 - a));
+                line(a, p1);
+                line(p1, p1 + n);
+                line(p1 + n, a + n);
+                line(a + n, a);
+            }
+            break;
         case Tool::Offset: {
             const double distance = offsetDistance(m_cursor);
             sketch::Sketch temp = m_sketch;

@@ -47,6 +47,9 @@ public:
         Mirror,
         Spline,
         Offset,
+        CenterArc,
+        TangentArc,
+        ThreePointRectangle,
     };
 
     SketchEditor(viewer::OcctViewport* viewport, QWidget* dialogParent, kernel::Plane plane,
@@ -219,6 +222,8 @@ private:
     [[nodiscard]] std::string fieldExpression(int index) const;
     // Offset: how far the cursor (or the typed value) puts the copy, signed by side.
     [[nodiscard]] double offsetDistance(sketch::Vec2 cursor) const;
+    // Tangent Arc: the direction leaving a line or arc at one of its ends.
+    [[nodiscard]] std::optional<sketch::Vec2> tangentAt(sketch::Ref end) const;
     double m_filletRadius = 2.0;        // remembered between fillets, as in Fusion
     std::optional<std::pair<sketch::Ref, sketch::Ref>> m_filletCorner;
     std::vector<int> m_mirrorObjects;
