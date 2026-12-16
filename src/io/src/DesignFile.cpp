@@ -658,6 +658,12 @@ Json writePattern(const features::PatternFeature& f) {
     if (!p.axisFeatureId.empty()) {
         j["axisFeature"] = p.axisFeatureId;
     }
+    if (!p.direction1FeatureId.empty()) {
+        j["direction1Feature"] = p.direction1FeatureId;
+    }
+    if (!p.direction2FeatureId.empty()) {
+        j["direction2Feature"] = p.direction2FeatureId;
+    }
     j["count"] = p.count;
     j["angle"] = p.angle;
     return j;
@@ -677,6 +683,8 @@ std::unique_ptr<core::Feature> readPattern(const std::string& id, const std::str
     p.spacing2 = j.at("spacing2").number();
     p.axis = kPatternAxes.value(j.at("axis").string());
     p.axisFeatureId = j.string("axisFeature", "");
+    p.direction1FeatureId = j.string("direction1Feature", "");
+    p.direction2FeatureId = j.string("direction2Feature", "");
     p.count = j.at("count").integer();
     p.angle = j.at("angle").number();
     return std::make_unique<features::PatternFeature>(id, name, p);

@@ -1828,21 +1828,25 @@ void MainWindow::readCommandPanel() {
         if (source >= 0 && source < static_cast<int>(m_choiceIds.size())) {
             p.features.push_back(m_choiceIds[static_cast<std::size_t>(source)]);
         }
-        if (p.kind == PatternFeature::Kind::Circular) {
-            const int axisIndex = m_panelChoices[1]->currentIndex();
-            if (axisIndex >= 3 && axisIndex < static_cast<int>(m_axisChoiceIds.size())) {
-                p.axisFeatureId = m_axisChoiceIds[static_cast<std::size_t>(axisIndex)];
+        // An origin axis (0-2) or a construction axis (3 on) from an axis list.
+        auto readAxis = [this](const QComboBox* box, PatternFeature::Axis& axis, std::string& featureId) {
+            const int index = box->currentIndex();
+            if (index >= 3 && index < static_cast<int>(m_axisChoiceIds.size())) {
+                featureId = m_axisChoiceIds[static_cast<std::size_t>(index)];
             } else {
-                p.axis = static_cast<PatternFeature::Axis>(std::clamp(axisIndex, 0, 2));
-                p.axisFeatureId.clear();
+                axis = static_cast<PatternFeature::Axis>(std::clamp(index, 0, 2));
+                featureId.clear();
             }
+        };
+        if (p.kind == PatternFeature::Kind::Circular) {
+            readAxis(m_panelChoices[1], p.axis, p.axisFeatureId);
             p.count = m_panelCounts[0]->value();
             p.angle = m_panelLengths[0]->value();
         } else {
-            p.direction1 = static_cast<PatternFeature::Axis>(m_panelChoices[1]->currentIndex());
+            readAxis(m_panelChoices[1], p.direction1, p.direction1FeatureId);
             p.count1 = m_panelCounts[0]->value();
             p.spacing1 = m_panelLengths[0]->value();
-            p.direction2 = static_cast<PatternFeature::Axis>(m_panelChoices[2]->currentIndex());
+            readAxis(m_panelChoices[2], p.direction2, p.direction2FeatureId);
             p.count2 = m_panelCounts[1]->value();
             p.spacing2 = m_panelLengths[1]->value();
         }
@@ -3038,25 +3042,29 @@ void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& edit
     m_panel = new FeaturePanel(this, circular ? tr("Circular Pattern") : tr("Rectangular Pattern"));
     const QStringList axes{tr(kAxisNames[0]), tr(kAxisNames[1]), tr(kAxisNames[2])};
     m_panelChoices.push_back(m_panel->addChoice(tr("Feature"), names, current));
+    // The origin axes, then any construction axes.
+    QStringList axisNames = axes;
+    m_axisChoiceIds = {{}, {}, {}};
+    for (const ConstructionAxisFeature* a : availableAxes()) {
+        axisNames << QString::fromStdString(a->name());
+        m_axisChoiceIds.push_back(a->id());
+    }
+    auto indexOf = [this](PatternFeature::Axis axis, const std::string& featureId) {
+        const auto it = featureId.empty() ? m_axisChoiceIds.end()
+                                          : std::find(m_axisChoiceIds.begin(), m_axisChoiceIds.end(), featureId);
+        return it != m_axisChoiceIds.end() ? static_cast<int>(it - m_axisChoiceIds.begin()) : static_cast<int>(axis);
+    };
     if (circular) {
-        QStringList axisNames = axes;
-        int axisIndex = static_cast<int>(p.axis);
-        m_axisChoiceIds = {{}, {}, {}};
-        for (const ConstructionAxisFeature* a : availableAxes()) {
-            if (a->id() == p.axisFeatureId) {
-                axisIndex = axisNames.size();
-            }
-            axisNames << QString::fromStdString(a->name());
-            m_axisChoiceIds.push_back(a->id());
-        }
-        m_panelChoices.push_back(m_panel->addChoice(tr("Axis"), axisNames, axisIndex));
+        m_panelChoices.push_back(m_panel->addChoice(tr("Axis"), axisNames, indexOf(p.axis, p.axisFeatureId)));
         m_panelCounts.push_back(m_panel->addCount(tr("Quantity"), p.count, 1));
         m_panelLengths.push_back(m_panel->addAngle(tr("Angle"), p.angle));
     } else {
-        m_panelChoices.push_back(m_panel->addChoice(tr("Direction 1"), axes, static_cast<int>(p.direction1)));
+        m_panelChoices.push_back(
+            m_panel->addChoice(tr("Direction 1"), axisNames, indexOf(p.direction1, p.direction1FeatureId)));
         m_panelCounts.push_back(m_panel->addCount(tr("Quantity"), p.count1, 1));
         m_panelLengths.push_back(m_panel->addLength(tr("Spacing"), p.spacing1));
-        m_panelChoices.push_back(m_panel->addChoice(tr("Direction 2"), axes, static_cast<int>(p.direction2)));
+        m_panelChoices.push_back(
+            m_panel->addChoice(tr("Direction 2"), axisNames, indexOf(p.direction2, p.direction2FeatureId)));
         m_panelCounts.push_back(m_panel->addCount(tr("Quantity 2"), p.count2, 1));
         m_panelLengths.push_back(m_panel->addLength(tr("Spacing 2"), p.spacing2));
     }

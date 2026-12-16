@@ -52,6 +52,18 @@ kernel::Shape PatternFeature::apply(const kernel::Shape& input, const Params& p,
         centre = a->axis()->origin;
         turnAxis = a->axis()->direction;
     }
+    auto along = [&](PatternFeature::Axis axis, const std::string& featureId) {
+        if (featureId.empty()) {
+            return unit(axis);
+        }
+        const auto* a = dynamic_cast<const ConstructionAxisFeature*>(context.earlier(featureId));
+        if (a == nullptr || !a->axis()) {
+            throw kernel::KernelError("Its direction's axis is missing, suppressed or later in the timeline");
+        }
+        return a->axis()->direction;
+    };
+    const kernel::Vec3 d1 = p.kind == Kind::Rectangular ? along(p.direction1, p.direction1FeatureId) : kernel::Vec3{};
+    const kernel::Vec3 d2 = p.kind == Kind::Rectangular ? along(p.direction2, p.direction2FeatureId) : kernel::Vec3{};
     kernel::Shape body = input;
     for (const ToolFeature* f : sources) {
         const kernel::Shape tool = f->tool(context, input);
@@ -64,8 +76,8 @@ kernel::Shape PatternFeature::apply(const kernel::Shape& input, const Params& p,
                     if (i == 0 && j == 0) {
                         continue; // the original is already there
                     }
-                    const kernel::Vec3 a = scaled(unit(p.direction1), p.spacing1 * i);
-                    const kernel::Vec3 b = scaled(unit(p.direction2), p.spacing2 * j);
+                    const kernel::Vec3 a = scaled(d1, p.spacing1 * i);
+                    const kernel::Vec3 b = scaled(d2, p.spacing2 * j);
                     copies.push_back(kernel::translated(tool, {a.x + b.x, a.y + b.y, a.z + b.z}));
                 }
             }

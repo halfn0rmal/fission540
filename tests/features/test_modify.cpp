@@ -583,3 +583,37 @@ TEST_CASE("Mass properties of a box", "[properties]") {
     // Smallest principal moment: about the long (Z) axis, V (a2 + b2) / 12.
     CHECK_THAT(m.moments[0], WithinRel(6000.0 * (100.0 + 400.0) / 12.0, 1e-9));
 }
+
+TEST_CASE("Rectangular pattern along a construction axis", "[axis][pattern]") {
+    using Axis = features::ConstructionAxisFeature;
+    core::Document doc;
+    block(doc);
+    auto& sk = topSketch(doc, "s");
+    sketch::Sketch s;
+    s.addPoint({5, 5});
+    sk.setSketch(s);
+    features::HoleFeature::Params hole;
+    hole.sketchId = "s";
+    hole.diameter = 2;
+    hole.throughAll = true;
+    doc.timeline().insert(std::make_unique<features::HoleFeature>("h", "Hole1", hole));
+    Axis::Params diagonal;
+    diagonal.kind = Axis::Kind::TwoPoints;
+    diagonal.points = {{0, 0, 10}, {40, 40, 10}};
+    doc.timeline().insert(std::make_unique<Axis>("a", "Axis1", diagonal));
+    features::PatternFeature::Params p;
+    p.features = {"h"};
+    p.count1 = 3;
+    p.spacing1 = 10.0 * std::sqrt(2.0); // (5,5) -> (15,15) -> (25,25)
+    p.direction1FeatureId = "a";
+    doc.timeline().insert(std::make_unique<features::PatternFeature>("p", "Pattern1", p));
+    doc.recompute();
+    REQUIRE(doc.timeline().at(4).state() == core::FeatureState::Ok);
+    const double holeVolume = pi * 1.0 * 10.0;
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(16000.0 - 3.0 * holeVolume, 1e-6));
+    CHECK(kernel::solidAt(doc.body(), {25, 25, 5}, 1e-6) == std::nullopt); // a hole there
+    core::Document copy;
+    io::designFromJson(io::designToJson(doc), copy);
+    copy.recompute();
+    CHECK_THAT(kernel::volume(copy.body()), WithinRel(kernel::volume(doc.body()), 1e-9));
+}

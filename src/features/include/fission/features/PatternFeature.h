@@ -30,6 +30,9 @@ public:
         int count1 = 3;
         double spacing1 = 10.0;
         Axis direction2 = Axis::Y;
+        // Construction axes to go along instead of direction1 / direction2, when set.
+        std::string direction1FeatureId;
+        std::string direction2FeatureId;
         int count2 = 1;
         double spacing2 = 10.0;
         // Circular: around an origin axis, `count` copies over `angle` degrees (360: a full,
