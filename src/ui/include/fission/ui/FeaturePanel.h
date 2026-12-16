@@ -1,5 +1,7 @@
 #pragma once
 
+#include "fission/core/Expression.h"
+
 #include <QDialog>
 #include <QStringList>
 
@@ -22,6 +24,9 @@ public:
 
     // A row showing what is picked in the view ("3 selected").
     QLabel* addSelection(const QString& label);
+    // Where number fields find user parameters for typed expressions (set once by the app).
+    static void setParameterLookup(core::ValueLookup lookup);
+
     QDoubleSpinBox* addLength(const QString& label, double value, double minimum = -1.0e6);
     QDoubleSpinBox* addAngle(const QString& label, double value);
     QComboBox* addChoice(const QString& label, const QStringList& items, int current = 0);

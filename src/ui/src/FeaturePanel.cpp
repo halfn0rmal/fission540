@@ -9,6 +9,8 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include "fission/core/Expression.h"
+
 namespace fission::ui {
 
 FeaturePanel::FeaturePanel(QWidget* parent, const QString& title)
@@ -59,8 +61,48 @@ QLabel* FeaturePanel::addSelection(const QString& label) {
     return value;
 }
 
+namespace {
+
+core::ValueLookup& lookup() {
+    static core::ValueLookup current;
+    return current;
+}
+
+// A number field that also takes an expression ("wall * 2", "1 in"), evaluated with the
+// design's parameters when entered, as Fusion's value boxes do.
+class ExpressionSpinBox : public QDoubleSpinBox {
+public:
+    using QDoubleSpinBox::QDoubleSpinBox;
+
+protected:
+    [[nodiscard]] QString stripped(const QString& text) const {
+        QString t = text.trimmed();
+        if (!suffix().isEmpty() && t.endsWith(suffix().trimmed())) {
+            t.chop(suffix().trimmed().size());
+        }
+        return t.trimmed();
+    }
+    QValidator::State validate(QString& text, int& /*pos*/) const override {
+        const QString t = stripped(text);
+        if (t.isEmpty()) {
+            return QValidator::Intermediate;
+        }
+        // Anything may be on its way to an expression; Enter decides.
+        return core::evaluate(t.toStdString(), lookup()) ? QValidator::Acceptable : QValidator::Intermediate;
+    }
+    double valueFromText(const QString& text) const override {
+        const auto v = core::evaluate(stripped(text).replace(',', '.').toStdString(), lookup());
+        return v ? *v : value();
+    }
+    void fixup(QString& text) const override { text = textFromValue(value()); }
+};
+
+} // namespace
+
+void FeaturePanel::setParameterLookup(core::ValueLookup lookupFn) { lookup() = std::move(lookupFn); }
+
 QDoubleSpinBox* FeaturePanel::addLength(const QString& label, double value, double minimum) {
-    auto* box = new QDoubleSpinBox();
+    auto* box = new ExpressionSpinBox();
     box->setRange(minimum, 1.0e6);
     box->setDecimals(3);
     box->setSuffix(" mm");
@@ -73,7 +115,7 @@ QDoubleSpinBox* FeaturePanel::addLength(const QString& label, double value, doub
 }
 
 QDoubleSpinBox* FeaturePanel::addAngle(const QString& label, double value) {
-    auto* box = new QDoubleSpinBox();
+    auto* box = new ExpressionSpinBox();
     box->setRange(-360.0, 360.0);
     box->setDecimals(2);
     box->setSuffix(QString::fromUtf8(" \xC2\xB0"));

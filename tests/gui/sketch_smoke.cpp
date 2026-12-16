@@ -17,6 +17,7 @@
 #include <QFile>
 #include <QDoubleSpinBox>
 #include <QLabel>
+#include <QLineEdit>
 #include <QSpinBox>
 #include <QProcess>
 #include <QPushButton>
@@ -627,7 +628,12 @@ int main(int argc, char* argv[]) {
     {
         auto combos = thinPanel->findChildren<QComboBox*>();
         auto thinSpins = thinPanel->findChildren<QDoubleSpinBox*>();
-        thinSpins.at(0)->setValue(10.0);
+        // Typed as an expression, as one can into any value box.
+        thinSpins.at(0)->findChild<QLineEdit*>()->selectAll();
+        QTest::keyClicks(thinSpins.at(0)->findChild<QLineEdit*>(), "5 * 2");
+        QTest::keyClick(thinSpins.at(0)->findChild<QLineEdit*>(), Qt::Key_Tab); // Return would press OK
+        std::printf("typed '5 * 2' -> %.3f\n", thinSpins.at(0)->value());
+        ok = ok && near(thinSpins.at(0)->value(), 10.0, 1e-12);
         thinSpins.at(2)->setValue(-5.0);
         combos.at(2)->setCurrentIndex(1); // thin
         thinSpins.at(3)->setValue(2.0);

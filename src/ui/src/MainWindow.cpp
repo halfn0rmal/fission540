@@ -210,6 +210,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     refreshPanels();
     updateTitle();
     resetHistory();
+    FeaturePanel::setParameterLookup([this](const std::string& name) { return m_document.parameters().value(name); });
     statusBar()->showMessage(tr("Ready. Create Sketch to start a design."));
 }
 
