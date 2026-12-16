@@ -117,6 +117,8 @@ private:
     // Tells the viewport which solids of `body` wear which appearance.
     void updateBodyLooks(const kernel::Shape& body, const std::vector<core::Document::Appearance>& looks);
     void startDraft(const std::string& editFeatureId = {});
+    void startThread(const std::string& editFeatureId = {});
+    void updateThreadSize();
     void startSplit(const std::string& editFeatureId = {});
     void startScale(const std::string& editFeatureId = {});
     // The bodies the running body command has picked (Move, Mirror, Split, Scale).
@@ -221,6 +223,7 @@ private:
         Appearance,
         Pipe,
         Coil,
+        Thread,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -250,6 +253,8 @@ private:
     features::SplitBodyFeature::Params m_splitParams;
     features::ScaleFeature::Params m_scaleParams;
     features::DraftFeature::Params m_draftParams;
+    features::ThreadFeature::Params m_threadParams;
+    bool m_threadHasFace = false;
     features::SweepFeature::Params m_sweepParams;
     features::PipeFeature::Params m_pipeParams;
     features::CoilFeature::Params m_coilParams;

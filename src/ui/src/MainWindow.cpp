@@ -58,6 +58,7 @@ using features::CombineFeature;
 using features::SplitBodyFeature;
 using features::ScaleFeature;
 using features::DraftFeature;
+using features::ThreadFeature;
 using features::SweepFeature;
 using features::PipeFeature;
 using features::CoilFeature;
@@ -423,7 +424,10 @@ void MainWindow::createActions() {
     QAction* coilAction = createMenu->addAction(icon("coil"), tr("C&oil"));
     coilAction->setToolTip(tr("A spring around a sketch circle"));
     connect(coilAction, &QAction::triggered, this, [this] { startCoil(); });
-    for (QAction* a : {sweep, loft, pipeAction, coilAction}) {
+    QAction* threadAction = createMenu->addAction(icon("thread"), tr("&Thread"));
+    threadAction->setToolTip(tr("Cut a metric thread into a shaft or hole"));
+    connect(threadAction, &QAction::triggered, this, [this] { startThread(); });
+    for (QAction* a : {sweep, loft, pipeAction, coilAction, threadAction}) {
         m_modelActions.push_back(a);
     }
 
@@ -539,7 +543,7 @@ void MainWindow::createActions() {
     // The SOLID ribbon.
     Ribbon ribbon(toolbar, {tr("SOLID")}, 0);
     ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, sweep, loft, hole, rectPattern, mirror},
-                 {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, nullptr, pipeAction, coilAction, hole,
+                 {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, nullptr, pipeAction, coilAction, hole, threadAction,
                   nullptr, rectPattern, circPattern, mirror, nullptr, box});
     ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, combine, move, appearance, parameters},
                  {pressPull, fillet, chamfer, nullptr, shell, draftAction, nullptr, combine, splitBody, scale, move,
@@ -1703,6 +1707,14 @@ void MainWindow::readCommandPanel() {
         m_draftParams.angle = m_panelSize->value();
         return;
     }
+    if (m_command == Command::Thread) {
+        m_threadParams.pitch = m_panelSize->value();
+        const bool full = m_panelChoices[0]->currentIndex() == 0;
+        m_panelLengths[0]->setEnabled(!full);
+        m_threadParams.length = full ? 0.0 : m_panelLengths[0]->value();
+        updateThreadSize();
+        return;
+    }
     if (m_command == Command::Scale) {
         m_scaleParams.factor = m_panelSize->value();
         m_scaleParams.aboutOrigin = m_panelChoices[0]->currentIndex() == 1;
@@ -2009,7 +2021,7 @@ void MainWindow::updateCommandPreview() {
     }
     if (m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull ||
         m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale ||
-        m_command == Command::Draft) {
+        m_command == Command::Draft || m_command == Command::Thread) {
         if (m_command == Command::Mirror || m_command == Command::Split || m_command == Command::Draft) {
             // Planes can be clicked only while the panel picks the plane; else bodies win.
             const bool planeMode = m_panelChoices[0]->currentIndex() == 1;
@@ -2033,6 +2045,8 @@ void MainWindow::updateCommandPreview() {
                 result = ScaleFeature::apply(m_commandInput, m_scaleParams);
             } else if (m_command == Command::Draft) {
                 result = DraftFeature::apply(m_commandInput, m_draftParams);
+            } else if (m_command == Command::Thread) {
+                result = m_threadHasFace ? ThreadFeature::apply(m_commandInput, m_threadParams) : m_commandInput;
             } else {
                 result = PressPullFeature::apply(m_commandInput, m_pressParams);
             }
@@ -2042,6 +2056,7 @@ void MainWindow::updateCommandPreview() {
             m_viewport->setBody(m_commandInput, true);
             const bool nothing = m_command == Command::PressPull ? m_pressParams.faces.empty()
                                  : m_command == Command::Draft   ? m_draftParams.faces.empty()
+                                 : m_command == Command::Thread  ? !m_threadHasFace
                                  : m_command == Command::Combine ? !m_combineHasTarget || m_combineParams.tools.empty()
                                                                  : pickedBodies()->empty();
             m_panel->setMessage(nothing ? QString() : QString::fromUtf8(e.what()));
@@ -2242,6 +2257,9 @@ void MainWindow::finishCommand(bool accepted) {
     case Command::Draft:
         problem = m_draftParams.faces.empty() ? tr("Draft cancelled: no faces were selected") : QString();
         break;
+    case Command::Thread:
+        problem = !m_threadHasFace ? tr("Thread cancelled: no face was selected") : QString();
+        break;
     case Command::Split:
         problem = m_splitParams.bodies.empty() ? tr("Split Body cancelled: no bodies were selected") : QString();
         break;
@@ -2316,6 +2334,9 @@ void MainWindow::finishCommand(bool accepted) {
         case Command::Draft:
             timeline.insert(std::make_unique<DraftFeature>(id, uniqueName("Draft"), m_draftParams));
             break;
+        case Command::Thread:
+            timeline.insert(std::make_unique<ThreadFeature>(id, uniqueName("Thread"), m_threadParams));
+            break;
         case Command::Split:
             timeline.insert(std::make_unique<SplitBodyFeature>(id, uniqueName("SplitBody"), m_splitParams));
             break;
@@ -2376,6 +2397,8 @@ void MainWindow::finishCommand(bool accepted) {
                 lo->setParams(m_loftParams);
             } else if (auto* df = dynamic_cast<DraftFeature*>(f)) {
                 df->setParams(m_draftParams);
+            } else if (auto* th = dynamic_cast<ThreadFeature*>(f)) {
+                th->setParams(m_threadParams);
             } else if (auto* cb = dynamic_cast<CombineFeature*>(f)) {
                 cb->setParams(m_combineParams);
             } else if (auto* spf = dynamic_cast<SplitBodyFeature*>(f)) {
@@ -2565,7 +2588,7 @@ bool MainWindow::pickingBody() const {
     return m_command == Command::DressUp || m_command == Command::Move || m_command == Command::Mirror ||
            m_command == Command::PressPull || m_command == Command::Combine || m_command == Command::Split ||
            m_command == Command::Scale || m_command == Command::Measure || m_command == Command::Draft ||
-           m_command == Command::Appearance;
+           m_command == Command::Appearance || m_command == Command::Thread;
 }
 
 std::vector<kernel::Point3>* MainWindow::pickedBodies() {
@@ -2718,6 +2741,65 @@ void MainWindow::startPressPull(const std::string& editFeatureId) {
     m_panelSize->setSingleStep(0.5);
     openCommandPanel();
     statusBar()->showMessage(tr("Press Pull: click faces, then type how far to move them (negative pushes in)"));
+}
+
+void MainWindow::startThread(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<ThreadFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_threadParams = f->params();
+        m_threadHasFace = true;
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_threadParams = {};
+        m_threadHasFace = false;
+    }
+    if (noBody(m_document.body())) {
+        if (!m_commandFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(tr("There is no body to thread yet"), 6000);
+        return;
+    }
+    m_commandInput = m_document.body();
+    m_command = Command::Thread;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Thread"));
+    m_panelSelection = m_panel->addSelection(tr("Face"));
+    m_panelLabels = {m_panel->addSelection(tr("Size"))};
+    m_panelSize = m_panel->addLength(tr("Pitch"), m_threadParams.pitch, 0.05);
+    m_panelSize->setSingleStep(0.05);
+    const bool full = m_threadParams.length <= 0.0;
+    m_panelChoices = {m_panel->addChoice(tr("Full Length"), {tr("Yes"), tr("No")}, full ? 0 : 1)};
+    m_panelLengths = {m_panel->addLength(tr("Length"), full ? 10.0 : m_threadParams.length, 0.1)};
+    m_panelLengths[0]->setEnabled(!full);
+    updateThreadSize();
+    openCommandPanel();
+    statusBar()->showMessage(tr("Thread: click a cylindrical face (a shaft or a hole)"));
+}
+
+void MainWindow::updateThreadSize() {
+    QString size;
+    if (m_threadHasFace) {
+        try {
+            PressPullFeature::Params faces;
+            faces.faces = {m_threadParams.face};
+            const auto picked = PressPullFeature::resolve(m_commandInput, faces);
+            if (const auto c = kernel::cylinderOf(picked.front())) {
+                size = QString("M%1 x %2 (%3)")
+                           .arg(QString::number(2.0 * c->radius, 'g', 4), QString::number(m_threadParams.pitch, 'g', 4),
+                                c->external ? tr("external") : tr("internal"));
+            }
+        } catch (const std::exception&) {
+        }
+    }
+    m_panelLabels[0]->setText(size);
 }
 
 void MainWindow::startDraft(const std::string& editFeatureId) {
@@ -3023,6 +3105,30 @@ void MainWindow::startSweep(const std::string& editFeatureId) {
 
 void MainWindow::bodyCommandClick(const kernel::Point3& at) {
     const double reach = std::max(8.0 * m_viewport->pixelSize(), 1e-3);
+    if (m_command == Command::Thread) {
+        // One cylindrical face: a click picks it (or another one instead).
+        const auto face = kernel::findFace(m_commandInput, at, reach);
+        if (!face) {
+            return;
+        }
+        const auto cylinder = kernel::cylinderOf(*face);
+        if (!cylinder) {
+            m_panel->setMessage(tr("Pick a cylindrical face: a shaft or a hole"));
+            return;
+        }
+        const bool fresh = !m_threadHasFace;
+        m_threadParams.face = kernel::pointOnFace(*face, at);
+        m_threadHasFace = true;
+        if (fresh || m_panelLabels[0]->text().isEmpty()) {
+            // As Fusion does: the standard coarse pitch for the diameter.
+            const QSignalBlocker block(m_panelSize);
+            m_threadParams.pitch = kernel::isoCoarsePitch(2.0 * cylinder->radius);
+            m_panelSize->setValue(m_threadParams.pitch);
+        }
+        updateThreadSize();
+        updateCommandPreview();
+        return;
+    }
     if (m_command == Command::PressPull || m_command == Command::Draft) {
         auto& refs = m_command == Command::Draft ? m_draftParams.faces : m_pressParams.faces;
         const auto face = kernel::findFace(m_commandInput, at, reach);
@@ -3072,11 +3178,16 @@ void MainWindow::bodyCommandClick(const kernel::Point3& at) {
 void MainWindow::showBodySelection() {
     std::vector<viewer::DisplayItem> picked;
     int count = 0;
-    if (m_command == Command::PressPull || m_command == Command::Draft) {
+    if (m_command == Command::PressPull || m_command == Command::Draft || m_command == Command::Thread) {
         try {
             PressPullFeature::Params faces = m_pressParams;
             if (m_command == Command::Draft) {
                 faces.faces = m_draftParams.faces;
+            } else if (m_command == Command::Thread) {
+                faces.faces.clear();
+                if (m_threadHasFace) {
+                    faces.faces = {m_threadParams.face};
+                }
             }
             for (const kernel::Shape& f : PressPullFeature::resolve(m_commandInput, faces)) {
                 viewer::DisplayItem item;
@@ -3152,6 +3263,8 @@ void MainWindow::editFeature(std::size_t index) {
         startLoft(feature.id());
     } else if (dynamic_cast<const DraftFeature*>(&feature) != nullptr) {
         startDraft(feature.id());
+    } else if (dynamic_cast<const ThreadFeature*>(&feature) != nullptr) {
+        startThread(feature.id());
     } else if (dynamic_cast<const CombineFeature*>(&feature) != nullptr) {
         startCombine(feature.id());
     } else if (dynamic_cast<const SplitBodyFeature*>(&feature) != nullptr) {
@@ -3377,7 +3490,7 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
     }
     if ((m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull ||
          m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale ||
-         m_command == Command::Draft) &&
+         m_command == Command::Draft || m_command == Command::Thread) &&
         pick && pick->layer == "body" && pick->point) {
         bodyCommandClick(*pick->point);
         return;
@@ -3969,6 +4082,9 @@ void MainWindow::refreshPanels() {
         }
         if (type == "Coil") {
             return icon("coil");
+        }
+        if (type == "Thread") {
+            return icon("thread");
         }
         return icon("import");
     };

@@ -178,6 +178,22 @@ kernel::Shape DraftFeature::execute(const kernel::Shape& input, const core::Comp
     return apply(input, m_params);
 }
 
+// --- Thread ---------------------------------------------------------------------------
+
+ThreadFeature::ThreadFeature(std::string id, std::string name, Params params)
+    : core::Feature(std::move(id), std::move(name)), m_params(params) {}
+
+kernel::Shape ThreadFeature::apply(const kernel::Shape& body, const Params& p) {
+    PressPullFeature::Params as;
+    as.faces = {p.face};
+    const auto faces = PressPullFeature::resolve(body, as);
+    return kernel::thread(body, faces.front(), p.pitch, p.length, p.face);
+}
+
+kernel::Shape ThreadFeature::execute(const kernel::Shape& input, const core::ComputeContext& /*context*/) {
+    return apply(input, m_params);
+}
+
 // --- Combine --------------------------------------------------------------------------
 
 CombineFeature::CombineFeature(std::string id, std::string name, Params params)

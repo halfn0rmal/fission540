@@ -82,6 +82,25 @@ Shape pipe(const std::vector<Shape>& pathEdges, double diameter, double wall);
 // (through `centre` along `axis`) at `radius`, rising `height` in all.
 Shape coil(Point3 centre, Vec3 axis, double radius, double height, double turns, double section);
 
+// A whole cylindrical face: its axis from `base` (one end) along `axis` for `length`, its
+// radius, and whether it is a shaft (external, material inside) or a hole.
+struct CylinderFace {
+    Point3 base{};
+    Vec3 axis{0.0, 0.0, 1.0};
+    double radius = 0.0;
+    double length = 0.0;
+    bool external = true;
+};
+std::optional<CylinderFace> cylinderOf(const Shape& face);
+
+// The coarse ISO metric pitch for a thread of this nominal diameter (nearest size).
+double isoCoarsePitch(double diameter);
+
+// Fusion's modeled Thread: a 60 degree right-hand thread of `pitch` cut into a cylindrical
+// face of the body, over `length` from the face's end nearest `start` (0: the whole face).
+// Shafts get the thread cut into them; holes get it cut outward.
+Shape thread(const Shape& body, const Shape& face, double pitch, double length, Point3 start);
+
 // Fuses solids into one shape (a compound of the pieces if they do not touch).
 Shape fuseAll(const std::vector<Shape>& shapes);
 

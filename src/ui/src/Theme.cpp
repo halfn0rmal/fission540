@@ -555,6 +555,18 @@ const QHash<QString, Draw>& drawings() {
             p.setPen(pen(kBlue, 1.8));
             p.drawLine(QPointF(16, 2), QPointF(16, 30));
         };
+        d["thread"] = [](QPainter& p) {
+            // A threaded shaft: a grey rod with slanted crests.
+            p.setPen(pen(kInk, 1.2));
+            p.setBrush(QColor(170, 178, 188));
+            p.drawRect(QRectF(10, 4, 12, 24));
+            p.setPen(pen(kInk, 1.6));
+            for (int i = 0; i < 5; ++i) {
+                const double y = 6.5 + i * 4.6;
+                p.drawLine(QPointF(8, y + 1.6), QPointF(24, y - 1.6));
+            }
+            p.setBrush(Qt::NoBrush);
+        };
         d["appearance"] = [](QPainter& p) {
             // A shaded sphere over a paint swatch.
             QRadialGradient g(QPointF(13, 11), 12);

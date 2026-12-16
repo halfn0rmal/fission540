@@ -5,6 +5,9 @@
 #include "fission/kernel/occt/Native.h"
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <gp_Cylinder.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepLib.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
@@ -813,6 +816,179 @@ Shape coil(Point3 centre, Vec3 axis, double radius, double height, double turns,
         return occt::wrap(make.Shape());
     } catch (const Standard_Failure& e) {
         throw KernelError(std::string("The coil could not be made: ") + e.GetMessageString());
+    }
+}
+
+std::optional<CylinderFace> cylinderOf(const Shape& face) {
+    const TopoDS_Shape& s = occt::native(face);
+    if (s.IsNull() || s.ShapeType() != TopAbs_FACE) {
+        return std::nullopt;
+    }
+    try {
+        const TopoDS_Face f = TopoDS::Face(s);
+        BRepAdaptor_Surface surface(f);
+        if (surface.GetType() != GeomAbs_Cylinder) {
+            return std::nullopt;
+        }
+        double u0 = 0.0;
+        double u1 = 0.0;
+        double v0 = 0.0;
+        double v1 = 0.0;
+        BRepTools::UVBounds(f, u0, u1, v0, v1);
+        if (u1 - u0 < 2.0 * std::numbers::pi - 1e-6 || !(v1 - v0 > 1e-6)) {
+            return std::nullopt; // only whole cylinders are threaded
+        }
+        const gp_Cylinder cyl = surface.Cylinder();
+        const gp_Ax1 axis = cyl.Axis();
+        const gp_Pnt base = axis.Location().Translated(gp_Vec(axis.Direction()) * v0);
+        // Outward normal against the radial direction: a shaft's points away from the axis.
+        BRepLProp_SLProps props(surface, 0.5 * (u0 + u1), 0.5 * (v0 + v1), 1, 1e-7);
+        gp_Dir normal = props.Normal();
+        if (f.Orientation() == TopAbs_REVERSED) {
+            normal.Reverse();
+        }
+        const gp_Pnt on = props.Value();
+        const gp_Pnt foot = axis.Location().Translated(
+            gp_Vec(axis.Direction()) * gp_Vec(axis.Location(), on).Dot(gp_Vec(axis.Direction())));
+        const gp_Vec radial(foot, on);
+        CylinderFace c;
+        c.base = {base.X(), base.Y(), base.Z()};
+        c.axis = {axis.Direction().X(), axis.Direction().Y(), axis.Direction().Z()};
+        c.radius = cyl.Radius();
+        c.length = v1 - v0;
+        c.external = radial.Dot(gp_Vec(normal)) > 0.0;
+        return c;
+    } catch (const Standard_Failure&) {
+        return std::nullopt;
+    }
+}
+
+double isoCoarsePitch(double diameter) {
+    static constexpr std::pair<double, double> sizes[] = {
+        {1.0, 0.25}, {1.2, 0.25}, {1.6, 0.35}, {2.0, 0.4},  {2.5, 0.45}, {3.0, 0.5},  {4.0, 0.7},
+        {5.0, 0.8},  {6.0, 1.0},  {8.0, 1.25}, {10.0, 1.5}, {12.0, 1.75}, {14.0, 2.0}, {16.0, 2.0},
+        {20.0, 2.5}, {24.0, 3.0}, {30.0, 3.5}, {36.0, 4.0}, {42.0, 4.5}, {48.0, 5.0}, {56.0, 5.5},
+        {64.0, 6.0}};
+    double best = sizes[0].second;
+    double bestGap = 1e300;
+    for (const auto& [d, p] : sizes) {
+        if (std::abs(d - diameter) < bestGap) {
+            bestGap = std::abs(d - diameter);
+            best = p;
+        }
+    }
+    return best;
+}
+
+Shape thread(const Shape& body, const Shape& face, double pitch, double length, Point3 start) {
+    const auto cyl = cylinderOf(face);
+    if (!cyl) {
+        throw KernelError("Pick a whole cylindrical face");
+    }
+    if (!(pitch > 0.0)) {
+        throw KernelError("The pitch must be more than zero");
+    }
+    const double R = cyl->radius;
+    // ISO basic profile depths (H = 0.866 pitch): 17/24 H on a shaft, 5/8 H in a hole.
+    const double depth = cyl->external ? 0.6134 * pitch : 0.5413 * pitch;
+    if (cyl->external && depth >= R * 0.9) {
+        throw KernelError("The pitch is too coarse for this diameter");
+    }
+    gp_Pnt base = toPnt(cyl->base);
+    gp_Dir dir(cyl->axis.x, cyl->axis.y, cyl->axis.z);
+    double span = cyl->length;
+    if (length > 0.0 && length < span) {
+        // Thread from the end nearest `start`.
+        const gp_Pnt top = base.Translated(gp_Vec(dir) * span);
+        if (toPnt(start).Distance(top) < toPnt(start).Distance(base)) {
+            base = top;
+            dir.Reverse();
+        }
+        span = length;
+    }
+    try {
+        // A helix a turn longer at each end, so the thread runs fully out of both ends.
+        const gp_Ax3 frame(base.Translated(-gp_Vec(dir) * pitch), dir);
+        Handle(Geom_CylindricalSurface) surface = new Geom_CylindricalSurface(frame, R);
+        const double turn = 2.0 * std::numbers::pi;
+        const double turns = span / pitch + 2.0;
+        // gp_Ax3 is right-handed, so the helix is right-hand whichever way `dir` points.
+        // Half a turn per edge: one long helical sweep face defeats the booleans.
+        const gp_Lin2d line(gp_Pnt2d(0.0, 0.0), gp_Dir2d(turn, pitch));
+        const double perTurn = std::hypot(turn, pitch);
+        const int pieces = static_cast<int>(std::ceil(turns * 2.0));
+        BRepBuilderAPI_MakeWire wire;
+        for (int k = 0; k < pieces; ++k) {
+            const double t0 = perTurn * turns * k / pieces;
+            const double t1 = perTurn * turns * (k + 1) / pieces;
+            Handle(Geom2d_TrimmedCurve) segment = GCE2d_MakeSegment(line, t0, t1).Value();
+            TopoDS_Edge helix = BRepBuilderAPI_MakeEdge(segment, surface).Edge();
+            BRepLib::BuildCurves3d(helix);
+            wire.Add(helix);
+        }
+        const TopoDS_Wire spine = wire.Wire();
+
+        // The V section in the plane through the axis at the helix start: wide just outside
+        // the surface (clear of it), its flat tip `depth` into the material.
+        const double clear = 0.1 * pitch;
+        const double sideIn = cyl->external ? -1.0 : 1.0; // towards the material
+        const double tan30 = std::tan(std::numbers::pi / 6.0);
+        const double tipHalf = pitch / 16.0;
+        const double baseHalf = tipHalf + (depth + clear) * tan30;
+        const gp_Pnt origin = frame.Location();
+        const gp_Vec radial(frame.XDirection());
+        const gp_Vec along(frame.Direction());
+        auto at = [&](double r, double z) { return origin.Translated(radial * r + along * z); };
+        const double rBase = R - sideIn * clear;
+        const double rTip = R + sideIn * depth;
+        BRepBuilderAPI_MakePolygon poly;
+        poly.Add(at(rBase, -baseHalf));
+        poly.Add(at(rTip, -tipHalf));
+        poly.Add(at(rTip, tipHalf));
+        poly.Add(at(rBase, baseHalf));
+        poly.Close();
+        BRepOffsetAPI_MakePipeShell make(spine);
+        make.SetMode(frame.Direction());
+        make.Add(poly.Wire());
+        make.Build();
+        if (!make.IsDone() || !make.MakeSolid()) {
+            throw KernelError("The thread could not be made");
+        }
+        // Only the threaded length: clip the sweep to a cylinder over it. Where an end of
+        // the face opens onto air the band runs on past it (the thread runs out there and
+        // no face lies flush with the clip); against a shoulder it stops exactly.
+        const double outer = R + depth + clear + 1.0;
+        BRepClass3d_SolidClassifier inside(occt::native(body));
+        auto openBeyond = [&](const gp_Pnt& end, const gp_Vec& out) {
+            const gp_Pnt probe = end.Translated(out * (0.5 * pitch) + radial * (R + sideIn * 0.5 * depth));
+            inside.Perform(probe, 1e-7);
+            return inside.State() == TopAbs_OUT;
+        };
+        const double below = openBeyond(base, -gp_Vec(dir)) ? pitch : 0.0;
+        const double above = openBeyond(base.Translated(gp_Vec(dir) * span), gp_Vec(dir)) ? pitch : 0.0;
+        const TopoDS_Shape band =
+            BRepPrimAPI_MakeCylinder(gp_Ax2(base.Translated(-gp_Vec(dir) * below), dir), outer, span + below + above)
+                .Shape();
+        BRepAlgoAPI_Common clip(make.Shape(), band);
+        if (!clip.IsDone() || clip.HasErrors()) {
+            throw KernelError("The thread could not be trimmed to the face");
+        }
+        TopTools_ListOfShape args;
+        args.Append(occt::native(body));
+        TopTools_ListOfShape tools;
+        tools.Append(clip.Shape());
+        BRepAlgoAPI_Cut cut;
+        cut.SetArguments(args);
+        cut.SetTools(tools);
+        // The trimmed ends lie on the face's end planes: a little fuzz keeps them cutting.
+        cut.SetFuzzyValue(1e-5);
+        cut.Build();
+        if (!cut.IsDone() || cut.HasErrors()) {
+            throw KernelError("The thread could not be cut");
+        }
+        return occt::wrap(cut.Shape());
+    } catch (const Standard_Failure& e) {
+        throw KernelError(std::string("The thread could not be made: ") + e.GetMessageString());
     }
 }
 

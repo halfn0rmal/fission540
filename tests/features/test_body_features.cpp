@@ -4,13 +4,16 @@
 #include "fission/io/DesignFile.h"
 #include "fission/kernel/Booleans.h"
 #include "fission/kernel/Compound.h"
+#include "fission/kernel/Error.h"
 #include "fission/kernel/Modify.h"
+#include "fission/kernel/Planar.h"
 #include "fission/kernel/Primitives.h"
 #include "fission/kernel/Properties.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <array>
 #include <cmath>
 #include <memory>
 #include <numbers>
@@ -280,4 +283,75 @@ TEST_CASE("Draft tilts a side face about the neutral plane", "[body][draft]") {
     // A wedge of 5 x (5 tan 5deg) / 2 over the 10 mm width comes off (or on).
     const double wedge = 0.5 * 5.0 * 5.0 * std::tan(5.0 * std::numbers::pi / 180.0) * 10.0;
     CHECK_THAT(std::abs(kernel::volume(out) - 1000.0), WithinRel(wedge, 1e-6));
+}
+
+TEST_CASE("Thread: a shaft and a hole get modeled threads", "[thread]") {
+    using kernel::PlanarCurve;
+    auto circle = [](double r) {
+        PlanarCurve c;
+        c.kind = PlanarCurve::Kind::Circle;
+        c.r = r;
+        return c;
+    };
+    // An M10 shaft, 12 long.
+    const auto disc = kernel::buildProfiles(kernel::Plane::xy(), {circle(5.0)});
+    REQUIRE(disc.size() == 1);
+    const kernel::Shape shaft = kernel::extrude({disc[0].face}, {0, 0, 1}, 0.0, 12.0);
+    const auto info = kernel::cylinderOf(*kernel::findFace(shaft, {5.0, 0.0, 6.0}, 1e-6));
+    REQUIRE(info);
+    CHECK(info->external);
+    CHECK_THAT(info->radius, WithinRel(5.0, 1e-9));
+    CHECK_THAT(info->length, WithinRel(12.0, 1e-9));
+    CHECK(kernel::isoCoarsePitch(2.0 * info->radius) == 1.5);
+    CHECK(kernel::isoCoarsePitch(6.1) == 1.0);
+
+    features::ThreadFeature::Params p;
+    p.face = {5.0, 0.0, 6.0};
+    p.pitch = 1.5;
+    const kernel::Shape threaded = features::ThreadFeature::apply(shaft, p);
+    CHECK(kernel::isValid(threaded));
+    const double full = kernel::volume(shaft);
+    const double cut = full - kernel::volume(threaded);
+    // The groove: a 60 degree V 0.92 deep (tip flat P/16) round the shaft: about 1/3 of
+    // the outer ring's cross-section, a few percent of the shaft.
+    CHECK(cut > 0.05 * full);
+    CHECK(cut < 0.25 * full);
+
+    // Half the length, from the top end: about half as much removed, the bottom untouched.
+    p.face = {5.0, 0.0, 11.0};
+    p.length = 6.0;
+    const kernel::Shape part = features::ThreadFeature::apply(shaft, p);
+    const double partCut = full - kernel::volume(part);
+    CHECK(partCut > 0.4 * cut);
+    CHECK(partCut < 0.6 * cut);
+    CHECK(kernel::findFace(part, {5.0, 0.0, 2.0}, 1e-6).has_value());
+
+    // A 10 mm hole through a 20 mm block: threaded outward, so the block loses material.
+    std::vector<PlanarCurve> plate;
+    for (const auto& [x0, y0, x1, y1] : {std::array{-10.0, -10.0, 10.0, -10.0}, {10.0, -10.0, 10.0, 10.0},
+                                         {10.0, 10.0, -10.0, 10.0}, {-10.0, 10.0, -10.0, -10.0}}) {
+        PlanarCurve l;
+        l.x0 = x0;
+        l.y0 = y0;
+        l.x1 = x1;
+        l.y1 = y1;
+        plate.push_back(l);
+    }
+    plate.push_back(circle(5.0));
+    auto regions = kernel::buildProfiles(kernel::Plane::xy(), plate);
+    const int holed = kernel::findProfile(kernel::Plane::xy(), regions, 8.0, 8.0);
+    REQUIRE(holed >= 0);
+    const kernel::Shape block = kernel::extrude({regions[static_cast<std::size_t>(holed)].face}, {0, 0, 1}, 0.0, 8.0);
+    const auto hole = kernel::cylinderOf(*kernel::findFace(block, {5.0, 0.0, 4.0}, 1e-6));
+    REQUIRE(hole);
+    CHECK_FALSE(hole->external);
+    p.face = {5.0, 0.0, 4.0};
+    p.length = 0.0;
+    const kernel::Shape tapped = features::ThreadFeature::apply(block, p);
+    CHECK(kernel::isValid(tapped));
+    CHECK(kernel::volume(tapped) < kernel::volume(block) - 10.0);
+
+    // Not a cylinder: refused.
+    p.face = {0.0, 0.0, 8.0};
+    CHECK_THROWS_AS(features::ThreadFeature::apply(block, p), kernel::KernelError);
 }

@@ -923,6 +923,55 @@ int main(int argc, char* argv[]) {
              kernel::solidCount(w.document().body()) == bodies + 1;
     }
 
+    // Thread: a 10 mm shaft, 15 tall, threaded M10 x 1.5 over its whole length.
+    {
+        trigger("Home");
+        trigger("XY plane (top)");
+        QTest::qWait(300);
+        trigger("Circle");
+        click(at(140, 0));
+        hover(window->viewport(), at(145, 0));
+        typeValues({"10"});
+        clickFinish();
+        QTest::qWait(300);
+        trigger("&Extrude");
+        QTest::qWait(300);
+        QDialog* shaftPanel = panelTitled("Extrude");
+        shaftPanel->findChildren<QDoubleSpinBox*>().at(0)->setValue(15.0);
+        for (QComboBox* op : shaftPanel->findChildren<QComboBox*>()) {
+            if (op->findText("New body") >= 0) {
+                op->setCurrentIndex(op->findText("New body"));
+            }
+        }
+        QTest::qWait(300);
+        accept(shaftPanel);
+        trigger("Home");
+        QTest::qWait(300);
+        const double before = kernel::volume(w.document().body());
+        trigger("&Thread");
+        QTest::qWait(300);
+        QDialog* threadPanel = panelTitled("Thread");
+        const double s45 = 5.0 * std::sqrt(0.5);
+        click(at(140 + s45, -s45, 7)); // the shaft's side, facing the camera
+        QTest::qWait(600);
+        QString size;
+        for (QLabel* l : threadPanel->findChildren<QLabel*>()) {
+            if (l->text().startsWith("M")) {
+                size = l->text();
+            }
+        }
+        screenshot("9p-thread");
+        accept(threadPanel);
+        const auto& tl6 = w.document().timeline();
+        const auto& last = tl6.at(tl6.size() - 1);
+        const double removed = before - kernel::volume(w.document().body());
+        std::printf("thread: %s %s, size '%s', removed %.1f mm3 (about 190)\n", last.typeName().c_str(),
+                    last.state() == core::FeatureState::Ok ? "ok" : last.errorMessage().c_str(), qPrintable(size),
+                    removed);
+        ok = ok && last.typeName() == "Thread" && last.state() == core::FeatureState::Ok &&
+             size.startsWith("M10 x 1.5") && removed > 150.0 && removed < 250.0;
+    }
+
     // Appearance: the raised copy of the plate in polished brass.
     {
         trigger("Home");
@@ -950,7 +999,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 23 &&
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 26 &&
          w.document().appearances().size() == 1;
     screenshot("8-reopened");
     QFile::remove(file);

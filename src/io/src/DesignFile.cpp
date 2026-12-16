@@ -786,6 +786,27 @@ std::unique_ptr<core::Feature> readPressPull(const std::string& id, const std::s
     return std::make_unique<features::PressPullFeature>(id, name, p);
 }
 
+Json writeThread(const features::ThreadFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["face"] = pointsJson({p.face});
+    j["pitch"] = p.pitch;
+    j["length"] = p.length;
+    return j;
+}
+
+std::unique_ptr<core::Feature> readThread(const std::string& id, const std::string& name, const Json& j) {
+    features::ThreadFeature::Params p;
+    const auto face = readPoints(j.at("face"));
+    if (face.size() != 1) {
+        throw std::runtime_error("A thread needs one face");
+    }
+    p.face = face.front();
+    p.pitch = j.at("pitch").number();
+    p.length = j.number("length", 0.0);
+    return std::make_unique<features::ThreadFeature>(id, name, p);
+}
+
 Json writeDraft(const features::DraftFeature& f) {
     const auto& p = f.params();
     Json j = Json::object();
@@ -935,6 +956,9 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* df = dynamic_cast<const features::DraftFeature*>(&f)) {
             fj["type"] = "draft";
             fj["draft"] = writeDraft(*df);
+        } else if (const auto* th = dynamic_cast<const features::ThreadFeature*>(&f)) {
+            fj["type"] = "thread";
+            fj["thread"] = writeThread(*th);
         } else if (const auto* cb = dynamic_cast<const features::CombineFeature*>(&f)) {
             fj["type"] = "combine";
             fj["combine"] = writeCombine(*cb);
@@ -1055,6 +1079,8 @@ void designFromJson(const std::string& text, core::Document& document) {
                 f = readSweep(id, name, fj.at("sweep"));
             } else if (type == "draft") {
                 f = readDraft(id, name, fj.at("draft"));
+            } else if (type == "thread") {
+                f = readThread(id, name, fj.at("thread"));
             } else if (type == "combine") {
                 f = readCombine(id, name, fj.at("combine"));
             } else if (type == "splitBody") {

@@ -124,6 +124,30 @@ private:
     Params m_params;
 };
 
+// Fusion's Thread (modeled): a metric 60 degree thread cut into a cylindrical face.
+class ThreadFeature : public core::Feature {
+public:
+    struct Params {
+        kernel::Point3 face;  // a point on the cylindrical face
+        double pitch = 1.5;   // mm
+        double length = 0.0;  // mm from the end nearest `face`; 0: the full length
+    };
+
+    ThreadFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return "Thread"; }
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = params; }
+
+    static kernel::Shape apply(const kernel::Shape& body, const Params& params);
+
+protected:
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+
+private:
+    Params m_params;
+};
+
 // Fusion's Combine: a target body joined with, cut by, or intersected with tool bodies.
 class CombineFeature : public core::Feature {
 public:
