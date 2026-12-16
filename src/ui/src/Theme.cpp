@@ -451,6 +451,30 @@ const QHash<QString, Draw>& drawings() {
                 p.drawEllipse(q, 2.4, 2.4);
             }
         };
+        d["cylinderAxis"] = [](QPainter& p) {
+            // A cylinder with its axis running through it.
+            p.setPen(pen(kInk, 1.2));
+            p.setBrush(kFace);
+            p.drawRect(QRectF(9, 9, 14, 16));
+            p.drawEllipse(QRectF(9, 22, 14, 5));
+            p.setBrush(QColor(225, 229, 234));
+            p.drawEllipse(QRectF(9, 6.5, 14, 5));
+            p.setPen(pen(QColor(205, 120, 30), 2.0, Qt::DashLine));
+            p.drawLine(QPointF(16, 1), QPointF(16, 31));
+        };
+        d["twoPointAxis"] = [](QPainter& p) {
+            p.setPen(pen(QColor(205, 120, 30), 2.0, Qt::DashLine));
+            p.drawLine(QPointF(3, 29), QPointF(29, 3));
+            p.setPen(Qt::NoPen);
+            p.setBrush(kBlue);
+            p.drawEllipse(QPointF(9, 23), 3.0, 3.0);
+            p.drawEllipse(QPointF(23, 9), 3.0, 3.0);
+        };
+        d["edgeAxis"] = [](QPainter& p) {
+            block(p, {16, 29}, 22, 10, kFace);
+            p.setPen(pen(QColor(205, 120, 30), 2.0, Qt::DashLine));
+            p.drawLine(QPointF(1, 19), QPointF(31, 19));
+        };
         d["hole"] = [](QPainter& p) {
             block(p, {16, 29}, 22, 10, kFace);
             // The hole on the top face, and its axis going down.

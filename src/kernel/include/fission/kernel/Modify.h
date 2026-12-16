@@ -25,6 +25,8 @@ struct Line3 {
     Vec3 direction{1.0, 0.0, 0.0};
 };
 std::optional<Line3> lineOfEdge(const Shape& edge);
+// The axis of a cylindrical, conical or toroidal face.
+std::optional<Line3> axisOfFace(const Shape& face);
 // Whether two shapes are the same topological edge or face.
 bool sameShape(const Shape& a, const Shape& b);
 

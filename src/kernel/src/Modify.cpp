@@ -7,7 +7,9 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
+#include <gp_Torus.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepLib.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
@@ -167,6 +169,34 @@ std::optional<Line3> lineOfEdge(const Shape& edge) {
         const gp_Lin line = curve.Line();
         const gp_Pnt o = curve.Value(curve.FirstParameter());
         const gp_Dir d = line.Direction();
+        return Line3{{o.X(), o.Y(), o.Z()}, {d.X(), d.Y(), d.Z()}};
+    } catch (const Standard_Failure&) {
+        return std::nullopt;
+    }
+}
+
+std::optional<Line3> axisOfFace(const Shape& face) {
+    if (face.isNull() || occt::native(face).ShapeType() != TopAbs_FACE) {
+        return std::nullopt;
+    }
+    try {
+        const BRepAdaptor_Surface surface(TopoDS::Face(occt::native(face)));
+        gp_Ax1 axis;
+        switch (surface.GetType()) {
+        case GeomAbs_Cylinder:
+            axis = surface.Cylinder().Axis();
+            break;
+        case GeomAbs_Cone:
+            axis = surface.Cone().Axis();
+            break;
+        case GeomAbs_Torus:
+            axis = surface.Torus().Axis();
+            break;
+        default:
+            return std::nullopt;
+        }
+        const gp_Pnt o = axis.Location();
+        const gp_Dir d = axis.Direction();
         return Line3{{o.X(), o.Y(), o.Z()}, {d.X(), d.Y(), d.Z()}};
     } catch (const Standard_Failure&) {
         return std::nullopt;

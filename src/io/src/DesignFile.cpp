@@ -2,6 +2,7 @@
 
 #include "fission/core/Json.h"
 #include "fission/features/BoxFeature.h"
+#include "fission/features/ConstructionAxisFeature.h"
 #include "fission/features/ConstructionPlaneFeature.h"
 #include "fission/features/DressUpFeature.h"
 #include "fission/features/HoleFeature.h"
@@ -439,6 +440,9 @@ Json writeRevolve(const features::RevolveFeature& f) {
     j["profiles"] = profiles;
     j["axis"] = kAxes.name(p.axis);
     j["axisLine"] = p.axisLine;
+    if (!p.axisFeatureId.empty()) {
+        j["axisFeature"] = p.axisFeatureId;
+    }
     j["angle"] = p.angle;
     j["operation"] = kOperations.name(p.operation);
     return j;
@@ -453,6 +457,7 @@ std::unique_ptr<core::Feature> readRevolve(const std::string& id, const std::str
     }
     p.axis = kAxes.value(j.at("axis").string());
     p.axisLine = static_cast<int>(j.number("axisLine", -1.0));
+    p.axisFeatureId = j.string("axisFeature", "");
     p.angle = j.at("angle").number();
     p.operation = kOperations.value(j.at("operation").string());
     return std::make_unique<features::RevolveFeature>(id, name, p);
@@ -568,6 +573,29 @@ std::unique_ptr<core::Feature> readPlaneFeature(const std::string& id, const std
     return f;
 }
 
+constexpr Names<features::ConstructionAxisFeature::Kind, 3> kAxisKinds{{{
+    {features::ConstructionAxisFeature::Kind::Cylinder, "cylinder"},
+    {features::ConstructionAxisFeature::Kind::TwoPoints, "twoPoints"},
+    {features::ConstructionAxisFeature::Kind::Edge, "edge"},
+}}};
+
+Json writeAxis(const features::ConstructionAxisFeature& f) {
+    Json j = Json::object();
+    j["kind"] = kAxisKinds.name(f.params().kind);
+    j["points"] = pointsJson(f.params().points);
+    j["visible"] = f.isVisible();
+    return j;
+}
+
+std::unique_ptr<core::Feature> readAxisFeature(const std::string& id, const std::string& name, const Json& j) {
+    features::ConstructionAxisFeature::Params p;
+    p.kind = kAxisKinds.value(j.at("kind").string());
+    p.points = readPoints(j.at("points"));
+    auto f = std::make_unique<features::ConstructionAxisFeature>(id, name, p);
+    f->setVisible(j.boolean("visible", true));
+    return f;
+}
+
 Json writeHole(const features::HoleFeature& f) {
     const auto& p = f.params();
     Json j = Json::object();
@@ -627,6 +655,9 @@ Json writePattern(const features::PatternFeature& f) {
     j["count2"] = p.count2;
     j["spacing2"] = p.spacing2;
     j["axis"] = kPatternAxes.name(p.axis);
+    if (!p.axisFeatureId.empty()) {
+        j["axisFeature"] = p.axisFeatureId;
+    }
     j["count"] = p.count;
     j["angle"] = p.angle;
     return j;
@@ -645,6 +676,7 @@ std::unique_ptr<core::Feature> readPattern(const std::string& id, const std::str
     p.count2 = j.at("count2").integer();
     p.spacing2 = j.at("spacing2").number();
     p.axis = kPatternAxes.value(j.at("axis").string());
+    p.axisFeatureId = j.string("axisFeature", "");
     p.count = j.at("count").integer();
     p.angle = j.at("angle").number();
     return std::make_unique<features::PatternFeature>(id, name, p);
@@ -987,6 +1019,9 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* d = dynamic_cast<const features::DressUpFeature*>(&f)) {
             fj["type"] = "dressUp";
             fj["dressUp"] = writeDressUp(*d);
+        } else if (const auto* ca = dynamic_cast<const features::ConstructionAxisFeature*>(&f)) {
+            fj["type"] = "axis";
+            fj["axis"] = writeAxis(*ca);
         } else if (const auto* cp = dynamic_cast<const features::ConstructionPlaneFeature*>(&f)) {
             fj["type"] = "plane";
             fj["plane"] = writePlane(*cp);
@@ -1118,6 +1153,8 @@ void designFromJson(const std::string& text, core::Document& document) {
                 f = readRevolve(id, name, fj.at("revolve"));
             } else if (type == "dressUp") {
                 f = readDressUp(id, name, fj.at("dressUp"));
+            } else if (type == "axis") {
+                f = readAxisFeature(id, name, fj.at("axis"));
             } else if (type == "plane") {
                 f = readPlaneFeature(id, name, fj.at("plane"));
             } else if (type == "hole") {

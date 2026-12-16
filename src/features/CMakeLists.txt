@@ -7,6 +7,7 @@ add_library(fission_features
     src/RevolveFeature.cpp
     src/DressUpFeature.cpp
     src/ConstructionPlaneFeature.cpp
+    src/ConstructionAxisFeature.cpp
     src/HoleFeature.cpp
     src/PatternFeature.cpp
     src/BodyFeatures.cpp

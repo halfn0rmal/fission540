@@ -1,5 +1,6 @@
 #include "fission/features/RevolveFeature.h"
 
+#include "fission/features/ConstructionAxisFeature.h"
 #include "fission/features/SketchFeature.h"
 #include "fission/kernel/Error.h"
 #include "fission/kernel/Modify.h"
@@ -11,8 +12,15 @@ namespace fission::features {
 RevolveFeature::RevolveFeature(std::string id, std::string name, Params params)
     : ToolFeature(std::move(id), std::move(name)), m_params(std::move(params)) {}
 
-kernel::Shape RevolveFeature::buildTool(const SketchFeature& sketch, const Params& params) {
+kernel::Shape RevolveFeature::buildTool(const SketchFeature& sketch, const Params& params,
+                                        const std::optional<kernel::Line3>& axis) {
     const auto faces = ExtrudeFeature::profileFaces(sketch, params.profiles);
+    if (!params.axisFeatureId.empty()) {
+        if (!axis) {
+            throw kernel::KernelError("Its axis is missing, suppressed or later in the timeline");
+        }
+        return kernel::revolve(faces, axis->origin, axis->direction, params.angle * std::numbers::pi / 180.0);
+    }
     kernel::Point3 origin{};
     kernel::Vec3 dir{};
     switch (params.axis) {
@@ -46,7 +54,13 @@ kernel::Shape RevolveFeature::tool(const core::ComputeContext& context, const ke
     if (sketch == nullptr) {
         throw kernel::KernelError("Its sketch is missing, suppressed or later in the timeline");
     }
-    return buildTool(*sketch, m_params);
+    std::optional<kernel::Line3> axis;
+    if (!m_params.axisFeatureId.empty()) {
+        if (const auto* f = dynamic_cast<const ConstructionAxisFeature*>(context.earlier(m_params.axisFeatureId))) {
+            axis = f->axis();
+        }
+    }
+    return buildTool(*sketch, m_params, axis);
 }
 
 bool RevolveFeature::setNumber(const std::string& field, double value) {

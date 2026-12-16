@@ -110,6 +110,7 @@ TEST_CASE("Revolve turns a profile about a sketch line or an origin axis", "[mod
     CHECK(copy.timeline().at(2).typeName() == "Fillet");
 }
 
+#include "fission/features/ConstructionAxisFeature.h"
 #include "fission/features/ConstructionPlaneFeature.h"
 #include "fission/features/ExtrudeFeature.h"
 #include "fission/features/HoleFeature.h"
@@ -482,4 +483,89 @@ TEST_CASE("Kernel finds vertices and straight edges", "[plane]") {
     const auto line = kernel::lineOfEdge(*edge);
     REQUIRE(line);
     CHECK(std::abs(std::abs(line->direction.x) - 1.0) < 1e-12);
+}
+
+TEST_CASE("Construction axes: patterns and revolves turn about them", "[axis]") {
+    using Axis = features::ConstructionAxisFeature;
+    core::Document doc;
+    block(doc);
+    auto& sk = topSketch(doc, "s");
+    sketch::Sketch s;
+    s.addPoint({5, 5});
+    sk.setSketch(s);
+    features::HoleFeature::Params hole;
+    hole.sketchId = "s";
+    hole.diameter = 2;
+    hole.throughAll = true;
+    doc.timeline().insert(std::make_unique<features::HoleFeature>("h", "Hole1", hole));
+    // Up through the middle of the block, and along the hole.
+    Axis::Params mid;
+    mid.kind = Axis::Kind::TwoPoints;
+    mid.points = {{20, 20, 0}, {20, 20, 10}};
+    doc.timeline().insert(std::make_unique<Axis>("a", "Axis1", mid));
+    Axis::Params along;
+    along.kind = Axis::Kind::Cylinder;
+    along.points = {{6, 5, 5}}; // on the hole's wall
+    doc.timeline().insert(std::make_unique<Axis>("a2", "Axis2", along));
+    Axis::Params edge;
+    edge.kind = Axis::Kind::Edge;
+    edge.points = {{20, 0, 0}};
+    doc.timeline().insert(std::make_unique<Axis>("a3", "Axis3", edge));
+
+    features::PatternFeature::Params p;
+    p.kind = features::PatternFeature::Kind::Circular;
+    p.features = {"h"};
+    p.count = 4;
+    p.axisFeatureId = "a";
+    doc.timeline().insert(std::make_unique<features::PatternFeature>("p", "Pattern1", p));
+    doc.recompute();
+    for (std::size_t i = 0; i < doc.timeline().size(); ++i) {
+        INFO(doc.timeline().at(i).name() << ": " << doc.timeline().at(i).errorMessage());
+        REQUIRE(doc.timeline().at(i).state() == core::FeatureState::Ok);
+    }
+    // Four holes, all inside the block: about its middle, not the origin.
+    const double holeVolume = pi * 1.0 * 10.0;
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(16000.0 - 4.0 * holeVolume, 1e-6));
+    const auto& a2 = static_cast<const Axis&>(doc.timeline().at(4));
+    REQUIRE(a2.axis());
+    CHECK(std::abs(std::abs(a2.axis()->direction.z) - 1.0) < 1e-9);
+    CHECK(std::abs(a2.axis()->origin.x - 5.0) < 1e-9);
+    CHECK(std::abs(a2.axis()->origin.y - 5.0) < 1e-9);
+    const auto& a3 = static_cast<const Axis&>(doc.timeline().at(5));
+    REQUIRE(a3.axis());
+    CHECK(std::abs(std::abs(a3.axis()->direction.x) - 1.0) < 1e-9);
+
+    core::Document copy;
+    io::designFromJson(io::designToJson(doc), copy);
+    copy.recompute();
+    CHECK_THAT(kernel::volume(copy.body()), WithinRel(kernel::volume(doc.body()), 1e-9));
+    CHECK(static_cast<const features::PatternFeature&>(copy.timeline().at(6)).params().axisFeatureId == "a");
+
+    // Suppressing the axis fails the pattern rather than turning about Z.
+    doc.timeline().at(3).setSuppressed(true);
+    doc.recompute();
+    CHECK(doc.timeline().at(6).state() == core::FeatureState::Error);
+
+    // Revolve: a 2 x 4 rectangle 10 out from an axis along Y, made by two points.
+    core::Document rev;
+    Axis::Params yAxis;
+    yAxis.kind = Axis::Kind::TwoPoints;
+    yAxis.points = {{0, 0, 0}, {0, 1, 0}};
+    rev.timeline().insert(std::make_unique<Axis>("ay", "Axis1", yAxis));
+    sketch::Sketch r;
+    r.addLine({10, 0}, {12, 0});
+    r.addLine({12, 0}, {12, 4});
+    r.addLine({12, 4}, {10, 4});
+    r.addLine({10, 4}, {10, 0});
+    auto rs = std::make_unique<features::SketchFeature>("rs", "Sketch1", kernel::Plane::xy(), "XY");
+    rs->setSketch(r);
+    rev.timeline().insert(std::move(rs));
+    features::RevolveFeature::Params rp;
+    rp.sketchId = "rs";
+    rp.profiles = {{11.0, 2.0}};
+    rp.axisFeatureId = "ay";
+    rev.timeline().insert(std::make_unique<features::RevolveFeature>("r", "Revolve1", rp));
+    rev.recompute();
+    REQUIRE(rev.timeline().at(2).state() == core::FeatureState::Ok);
+    CHECK_THAT(kernel::volume(rev.body()), WithinRel(pi * (144.0 - 100.0) * 4.0, 1e-6));
 }

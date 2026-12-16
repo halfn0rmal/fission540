@@ -35,6 +35,7 @@ public:
         // Circular: around an origin axis, `count` copies over `angle` degrees (360: a full,
         // evenly spaced turn; less: the first and last copies span the angle).
         Axis axis = Axis::Z;
+        std::string axisFeatureId; // a construction axis instead of `axis`, when set
         int count = 6;
         double angle = 360.0;
     };

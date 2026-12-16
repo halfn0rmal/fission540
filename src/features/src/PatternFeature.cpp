@@ -1,5 +1,6 @@
 #include "fission/features/PatternFeature.h"
 
+#include "fission/features/ConstructionAxisFeature.h"
 #include "fission/features/ToolFeature.h"
 #include "fission/kernel/Error.h"
 #include "fission/kernel/Modify.h"
@@ -41,6 +42,16 @@ kernel::Shape PatternFeature::apply(const kernel::Shape& input, const Params& p,
         }
         sources.push_back(f);
     }
+    kernel::Point3 centre{};
+    kernel::Vec3 turnAxis = unit(p.axis);
+    if (p.kind == Kind::Circular && !p.axisFeatureId.empty()) {
+        const auto* a = dynamic_cast<const ConstructionAxisFeature*>(context.earlier(p.axisFeatureId));
+        if (a == nullptr || !a->axis()) {
+            throw kernel::KernelError("Its axis is missing, suppressed or later in the timeline");
+        }
+        centre = a->axis()->origin;
+        turnAxis = a->axis()->direction;
+    }
     kernel::Shape body = input;
     for (const ToolFeature* f : sources) {
         const kernel::Shape tool = f->tool(context, input);
@@ -63,7 +74,7 @@ kernel::Shape PatternFeature::apply(const kernel::Shape& input, const Params& p,
             const bool full = std::abs(p.angle) >= 360.0 - 1e-9;
             const double step = (full ? p.angle / n : (n > 1 ? p.angle / (n - 1) : 0.0)) * std::numbers::pi / 180.0;
             for (int i = 1; i < n; ++i) {
-                copies.push_back(kernel::rotated(tool, {}, unit(p.axis), step * i));
+                copies.push_back(kernel::rotated(tool, centre, turnAxis, step * i));
             }
         }
         if (copies.empty()) {

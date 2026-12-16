@@ -1,3 +1,4 @@
+#include "fission/features/ConstructionAxisFeature.h"
 #include "fission/features/ConstructionPlaneFeature.h"
 #include "fission/features/BodyFeatures.h"
 #include "fission/features/ExtrudeFeature.h"
@@ -1025,6 +1026,37 @@ int main(int argc, char* argv[]) {
              near(square, 5.0, 1e-6);
     }
 
+    // Axis Through Cylinder: down the shaft; Circular Pattern then offers it.
+    {
+        trigger("Axis Through &Cylinder");
+        QTest::qWait(300);
+        QDialog* axisPanel = panelTitled("Axis Through Cylinder");
+        const double s45 = 5.0 * std::sqrt(0.5);
+        click(at(140 + s45, -s45, 12));
+        QTest::qWait(300);
+        screenshot("9r-axis");
+        accept(axisPanel);
+        const auto& tl8 = w.document().timeline();
+        const auto* axis = dynamic_cast<const features::ConstructionAxisFeature*>(&tl8.at(tl8.size() - 1));
+        const bool found = axis != nullptr && axis->state() == core::FeatureState::Ok && axis->axis().has_value();
+        const kernel::Line3 line = found ? *axis->axis() : kernel::Line3{};
+        std::printf("axis: %s, through (%.2f, %.2f), direction z %.3f\n", found ? "ok" : "MISSING", line.origin.x,
+                    line.origin.y, line.direction.z);
+        ok = ok && found && std::abs(line.origin.x - 140.0) < 1.0 && std::abs(line.origin.y) < 1.0 &&
+             near(std::abs(line.direction.z), 1.0, 1e-9);
+        trigger("Circular Pattern");
+        QTest::qWait(300);
+        QDialog* circularPanel = panelTitled("Circular Pattern");
+        bool offered = false;
+        for (QComboBox* c : circularPanel->findChildren<QComboBox*>()) {
+            offered = offered || (axis != nullptr && c->findText(QString::fromStdString(axis->name())) >= 0);
+        }
+        std::printf("circular pattern offers the axis: %s\n", offered ? "yes" : "NO");
+        ok = ok && offered;
+        circularPanel->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Cancel)->click();
+        QTest::qWait(300);
+    }
+
     // Appearance: the raised copy of the plate in polished brass.
     {
         trigger("Home");
@@ -1052,7 +1084,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 27 &&
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 28 &&
          w.document().appearances().size() == 1;
     screenshot("8-reopened");
     QFile::remove(file);

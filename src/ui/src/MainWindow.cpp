@@ -49,6 +49,7 @@
 
 namespace fission::ui {
 
+using features::ConstructionAxisFeature;
 using features::ConstructionPlaneFeature;
 using features::MirrorFeature;
 using features::MoveFeature;
@@ -525,7 +526,17 @@ void MainWindow::createActions() {
     threePointPlane->setToolTip(tr("A plane through three corners"));
     connect(threePointPlane, &QAction::triggered, this,
             [this] { startPlane(ConstructionPlaneFeature::Kind::ThreePoints); });
-    for (QAction* a : {anglePlane, tangentPlane, midplane, threePointPlane}) {
+    constructMenu->addSeparator();
+    QAction* cylinderAxis = constructMenu->addAction(icon("cylinderAxis"), tr("Axis Through &Cylinder"));
+    cylinderAxis->setToolTip(tr("An axis down the middle of a cylindrical or conical face"));
+    connect(cylinderAxis, &QAction::triggered, this, [this] { startAxis(ConstructionAxisFeature::Kind::Cylinder); });
+    QAction* twoPointAxis = constructMenu->addAction(icon("twoPointAxis"), tr("Axis Through T&wo Points"));
+    twoPointAxis->setToolTip(tr("An axis through two corners"));
+    connect(twoPointAxis, &QAction::triggered, this, [this] { startAxis(ConstructionAxisFeature::Kind::TwoPoints); });
+    QAction* edgeAxis = constructMenu->addAction(icon("edgeAxis"), tr("Axis Through &Edge"));
+    edgeAxis->setToolTip(tr("An axis along a straight edge"));
+    connect(edgeAxis, &QAction::triggered, this, [this] { startAxis(ConstructionAxisFeature::Kind::Edge); });
+    for (QAction* a : {anglePlane, tangentPlane, midplane, threePointPlane, cylinderAxis, twoPointAxis, edgeAxis}) {
         m_modelActions.push_back(a);
     }
 
@@ -564,8 +575,9 @@ void MainWindow::createActions() {
     ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, combine, move, appearance, parameters},
                  {pressPull, fillet, chamfer, nullptr, shell, draftAction, nullptr, combine, splitBody, scale, move,
                   nullptr, appearance, parameters});
-    ribbon.group(tr("CONSTRUCT"), {offsetPlane, midplane},
-                 {offsetPlane, anglePlane, tangentPlane, midplane, threePointPlane});
+    ribbon.group(tr("CONSTRUCT"), {offsetPlane, midplane, cylinderAxis},
+                 {offsetPlane, anglePlane, tangentPlane, midplane, threePointPlane, nullptr, cylinderAxis,
+                  twoPointAxis, edgeAxis});
     ribbon.group(tr("INSERT"), {importAction}, {importAction});
     QAction* measure = new QAction(icon("measure"), tr("Measure"), this);
     measure->setShortcut(QKeySequence(Qt::Key_I));
@@ -1570,6 +1582,7 @@ void MainWindow::fillAxisChoices() {
     const QSignalBlocker block(m_panelAxis);
     m_panelAxis->clear();
     m_axisChoices.clear();
+    m_axisChoiceIds.clear();
     const auto* sketch = dynamic_cast<const SketchFeature*>(m_document.timeline().find(m_axisSketchId));
     int preferred = -1;
     if (sketch != nullptr) {
@@ -1589,16 +1602,28 @@ void MainWindow::fillAxisChoices() {
             }
             m_panelAxis->addItem(label);
             m_axisChoices.push_back(static_cast<int>(i));
+            m_axisChoiceIds.emplace_back();
         }
     }
     const char* axes[] = {"X axis", "Y axis", "Z axis"};
     for (int k = 0; k < 3; ++k) {
         m_panelAxis->addItem(tr(axes[k]));
         m_axisChoices.push_back(-1 - k);
+        m_axisChoiceIds.emplace_back();
+    }
+    for (const ConstructionAxisFeature* a : availableAxes()) {
+        m_panelAxis->addItem(QString::fromStdString(a->name()));
+        m_axisChoices.push_back(-10);
+        m_axisChoiceIds.push_back(a->id());
     }
     // Keep the feature's own axis when editing.
     int current = -1;
-    if (firstFill && !m_commandFeatureId.empty()) {
+    if (firstFill && !m_commandFeatureId.empty() && !m_revolveParams.axisFeatureId.empty()) {
+        const auto it = std::find(m_axisChoiceIds.begin(), m_axisChoiceIds.end(), m_revolveParams.axisFeatureId);
+        if (it != m_axisChoiceIds.end()) {
+            current = static_cast<int>(it - m_axisChoiceIds.begin());
+        }
+    } else if (firstFill && !m_commandFeatureId.empty()) {
         const int wanted = m_revolveParams.axis == RevolveFeature::Axis::SketchLine
                                ? m_revolveParams.axisLine
                                : -static_cast<int>(m_revolveParams.axis);
@@ -1680,6 +1705,9 @@ void MainWindow::readCommandPanel() {
     if (m_command == Command::DressUp) {
         m_dressParams.size = m_panelSize->value();
         return;
+    }
+    if (m_command == Command::Axis) {
+        return; // picks only
     }
     if (m_command == Command::Plane) {
         if (m_panelSize == nullptr) {
@@ -1793,7 +1821,13 @@ void MainWindow::readCommandPanel() {
             p.features.push_back(m_choiceIds[static_cast<std::size_t>(source)]);
         }
         if (p.kind == PatternFeature::Kind::Circular) {
-            p.axis = static_cast<PatternFeature::Axis>(m_panelChoices[1]->currentIndex());
+            const int axisIndex = m_panelChoices[1]->currentIndex();
+            if (axisIndex >= 3 && axisIndex < static_cast<int>(m_axisChoiceIds.size())) {
+                p.axisFeatureId = m_axisChoiceIds[static_cast<std::size_t>(axisIndex)];
+            } else {
+                p.axis = static_cast<PatternFeature::Axis>(std::clamp(axisIndex, 0, 2));
+                p.axisFeatureId.clear();
+            }
             p.count = m_panelCounts[0]->value();
             p.angle = m_panelLengths[0]->value();
         } else {
@@ -1813,7 +1847,10 @@ void MainWindow::readCommandPanel() {
     const int index = m_panelAxis->currentIndex();
     if (index >= 0 && index < static_cast<int>(m_axisChoices.size())) {
         const int choice = m_axisChoices[static_cast<std::size_t>(index)];
-        if (choice >= 0) {
+        m_revolveParams.axisFeatureId = m_axisChoiceIds[static_cast<std::size_t>(index)];
+        if (choice == -10) {
+            // a construction axis: axis / axisLine stay as they were
+        } else if (choice >= 0) {
             m_revolveParams.axis = RevolveFeature::Axis::SketchLine;
             m_revolveParams.axisLine = choice;
         } else {
@@ -1828,6 +1865,27 @@ void MainWindow::updateCommandPreview() {
         return;
     }
     readCommandPanel();
+    if (m_command == Command::Axis) {
+        const auto& p = m_axisParams;
+        const auto axis = ConstructionAxisFeature::resolve(m_document.body(), p);
+        if (p.kind == ConstructionAxisFeature::Kind::TwoPoints) {
+            m_panelSelection->setText(tr("%1 of 2").arg(p.points.size()));
+        } else {
+            m_panelSelection->setText(axis ? tr("1 selected") : tr("Select"));
+        }
+        std::vector<viewer::DisplayItem> items;
+        for (const kernel::Point3& q : p.points) {
+            viewer::DisplayItem dot;
+            dot.shape = kernel::makeVertex(q);
+            dot.style.color = QColor(40, 120, 230);
+            items.push_back(dot);
+        }
+        if (axis) {
+            items.push_back(axisLineItem(*axis, QColor(40, 120, 230), 2.5));
+        }
+        m_viewport->setLayer("preview", items);
+        return;
+    }
     if (m_command == Command::Plane) {
         m_panelSelection->setText(planeSelectionText());
         const auto plane = ConstructionPlaneFeature::planeFor(m_planeParams);
@@ -2113,7 +2171,12 @@ void MainWindow::updateCommandPreview() {
         }
         try {
             viewer::DisplayItem item;
-            item.shape = RevolveFeature::buildTool(*sketch, m_revolveParams);
+            std::optional<kernel::Line3> axis;
+            if (const auto* a = dynamic_cast<const ConstructionAxisFeature*>(
+                    m_document.timeline().find(m_revolveParams.axisFeatureId))) {
+                axis = a->axis();
+            }
+            item.shape = RevolveFeature::buildTool(*sketch, m_revolveParams, axis);
             item.style.shaded = true;
             item.style.transparency = 0.45;
             item.style.onTop = false;
@@ -2300,6 +2363,12 @@ void MainWindow::finishCommand(bool accepted) {
     case Command::Thread:
         problem = !m_threadHasFace ? tr("Thread cancelled: no face was selected") : QString();
         break;
+    case Command::Axis:
+        problem = !ConstructionAxisFeature::resolve(m_document.body(), m_axisParams)
+                      ? tr("%1 cancelled: pick what it goes through")
+                            .arg(tr(ConstructionAxisFeature::kindName(m_axisParams.kind)))
+                      : QString();
+        break;
     case Command::Plane:
         problem = !ConstructionPlaneFeature::planeFor(m_planeParams)
                       ? tr("%1 cancelled: its references don't define a plane")
@@ -2348,6 +2417,9 @@ void MainWindow::finishCommand(bool accepted) {
             break;
         case Command::Plane:
             timeline.insert(std::make_unique<ConstructionPlaneFeature>(id, uniqueName("Plane"), m_planeParams));
+            break;
+        case Command::Axis:
+            timeline.insert(std::make_unique<ConstructionAxisFeature>(id, uniqueName("Axis"), m_axisParams));
             break;
         case Command::Hole:
             timeline.insert(std::make_unique<HoleFeature>(id, uniqueName("Hole"), m_holeParams));
@@ -2435,6 +2507,8 @@ void MainWindow::finishCommand(bool accepted) {
                 d->setParams(m_dressParams);
             } else if (auto* pl = dynamic_cast<ConstructionPlaneFeature*>(f)) {
                 pl->setParams(m_planeParams);
+            } else if (auto* ax = dynamic_cast<ConstructionAxisFeature*>(f)) {
+                ax->setParams(m_axisParams);
             } else if (auto* h = dynamic_cast<HoleFeature*>(f)) {
                 h->setParams(m_holeParams);
             } else if (auto* pt = dynamic_cast<PatternFeature*>(f)) {
@@ -2683,6 +2757,98 @@ QString MainWindow::planeSelectionText() const {
     return {};
 }
 
+void MainWindow::startAxis(ConstructionAxisFeature::Kind kind, const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    using Kind = ConstructionAxisFeature::Kind;
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<ConstructionAxisFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_axisParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_axisParams = {};
+        m_axisParams.kind = kind;
+    }
+    kind = m_axisParams.kind;
+    m_command = Command::Axis;
+    m_panel = new FeaturePanel(this, tr(ConstructionAxisFeature::kindName(kind)));
+    QString hint;
+    switch (kind) {
+    case Kind::Cylinder:
+        m_panelSelection = m_panel->addSelection(tr("Face"));
+        hint = tr("Axis Through Cylinder: click a cylindrical or conical face");
+        break;
+    case Kind::TwoPoints:
+        m_panelSelection = m_panel->addSelection(tr("Points"));
+        hint = tr("Axis Through Two Points: click two corners of the body");
+        break;
+    case Kind::Edge:
+        m_panelSelection = m_panel->addSelection(tr("Edge"));
+        hint = tr("Axis Through Edge: click a straight edge");
+        break;
+    }
+    showPlaneChoices(false); // the body's faces become pickable
+    openCommandPanel();
+    statusBar()->showMessage(hint);
+}
+
+void MainWindow::axisClicked(const viewer::Pick& pick) {
+    using Kind = ConstructionAxisFeature::Kind;
+    if (pick.layer != "body" || !pick.point) {
+        return;
+    }
+    auto& p = m_axisParams;
+    const kernel::Shape& body = m_document.body();
+    const double reach = std::max(10.0 * m_viewport->pixelSize(), 1e-3);
+    switch (p.kind) {
+    case Kind::Cylinder: {
+        if (pick.face.isNull() || !kernel::axisOfFace(pick.face)) {
+            statusBar()->showMessage(tr("Click a cylindrical or conical face"), 4000);
+            return;
+        }
+        p.points = {kernel::pointOnFace(pick.face, *pick.point)};
+        break;
+    }
+    case Kind::Edge: {
+        const auto edge = kernel::findEdge(body, *pick.point, reach);
+        if (!edge || !kernel::lineOfEdge(*edge)) {
+            statusBar()->showMessage(tr("Click a straight edge"), 4000);
+            return;
+        }
+        p.points = {kernel::edgeMidpoint(*edge)};
+        break;
+    }
+    case Kind::TwoPoints: {
+        const auto vertex = kernel::findVertex(body, *pick.point, std::max(reach * 2.0, 0.5));
+        if (!vertex) {
+            statusBar()->showMessage(tr("Click near a corner"), 4000);
+            return;
+        }
+        if (p.points.size() >= 2) {
+            p.points.clear();
+        }
+        p.points.push_back(*vertex);
+        break;
+    }
+    }
+    updateCommandPreview();
+}
+
+std::vector<const ConstructionAxisFeature*> MainWindow::availableAxes() const {
+    std::vector<const ConstructionAxisFeature*> out;
+    const auto& timeline = m_document.timeline();
+    for (std::size_t i = 0; i < timeline.marker() && i < timeline.size(); ++i) {
+        const auto* a = dynamic_cast<const ConstructionAxisFeature*>(&timeline.at(i));
+        if (a != nullptr && !a->isSuppressed() && a->axis()) {
+            out.push_back(a);
+        }
+    }
+    return out;
+}
+
 void MainWindow::showOriginAxes(bool shown) {
     if (!shown) {
         m_viewport->clearLayer("axes");
@@ -2816,7 +2982,17 @@ void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& edit
     const QStringList axes{tr(kAxisNames[0]), tr(kAxisNames[1]), tr(kAxisNames[2])};
     m_panelChoices.push_back(m_panel->addChoice(tr("Feature"), names, current));
     if (circular) {
-        m_panelChoices.push_back(m_panel->addChoice(tr("Axis"), axes, static_cast<int>(p.axis)));
+        QStringList axisNames = axes;
+        int axisIndex = static_cast<int>(p.axis);
+        m_axisChoiceIds = {{}, {}, {}};
+        for (const ConstructionAxisFeature* a : availableAxes()) {
+            if (a->id() == p.axisFeatureId) {
+                axisIndex = axisNames.size();
+            }
+            axisNames << QString::fromStdString(a->name());
+            m_axisChoiceIds.push_back(a->id());
+        }
+        m_panelChoices.push_back(m_panel->addChoice(tr("Axis"), axisNames, axisIndex));
         m_panelCounts.push_back(m_panel->addCount(tr("Quantity"), p.count, 1));
         m_panelLengths.push_back(m_panel->addAngle(tr("Angle"), p.angle));
     } else {
@@ -3495,6 +3671,8 @@ void MainWindow::editFeature(std::size_t index) {
         startDressUp(d->params().kind, feature.id());
     } else if (const auto* plane = dynamic_cast<const ConstructionPlaneFeature*>(&feature)) {
         startPlane(plane->params().kind, feature.id());
+    } else if (const auto* axis = dynamic_cast<const ConstructionAxisFeature*>(&feature)) {
+        startAxis(axis->params().kind, feature.id());
     } else if (dynamic_cast<const HoleFeature*>(&feature) != nullptr) {
         startHole(feature.id());
     } else if (const auto* pt = dynamic_cast<const PatternFeature*>(&feature)) {
@@ -3605,6 +3783,9 @@ void MainWindow::onBrowserChanged(QTreeWidgetItem* item) {
         refreshSketchDisplay();
     } else if (auto* plane = dynamic_cast<ConstructionPlaneFeature*>(feature)) {
         plane->setVisible(item->checkState(0) == Qt::Checked);
+        refreshSketchDisplay();
+    } else if (auto* axis = dynamic_cast<ConstructionAxisFeature*>(feature)) {
+        axis->setVisible(item->checkState(0) == Qt::Checked);
         refreshSketchDisplay();
     }
 }
@@ -3776,6 +3957,12 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
     if (m_command == Command::Plane) {
         if (pick) {
             planeClicked(*pick);
+        }
+        return;
+    }
+    if (m_command == Command::Axis) {
+        if (pick) {
+            axisClicked(*pick);
         }
         return;
     }
@@ -4197,7 +4384,8 @@ void MainWindow::refreshSketchDisplay() {
             item.style.transparency = selected ? 0.3 : 0.65;
             item.style.color = selected ? kProfileSelected : kProfileIdle;
             // Not while choosing a plane: profiles are drawn on top and would win the pick.
-            item.style.pickable = !m_pickingPlane && m_command != Command::Plane && m_command != Command::Section &&
+            item.style.pickable = !m_pickingPlane && m_command != Command::Plane && m_command != Command::Axis &&
+                                  m_command != Command::Section &&
                                   m_command != Command::Pipe && m_command != Command::Coil;
             item.style.tag = static_cast<int>(m_profileTable.size());
             profiles.push_back(item);
@@ -4238,9 +4426,46 @@ void MainWindow::refreshSketchDisplay() {
         m_constructionIds.push_back(plane->id());
     }
     m_viewport->setLayer("construction", planes);
+
+    // Construction axes: long thin lines, like Fusion's.
+    std::vector<viewer::DisplayItem> axes;
+    for (std::size_t i = 0; i < timeline.marker() && i < timeline.size(); ++i) {
+        const auto* axis = dynamic_cast<const ConstructionAxisFeature*>(&timeline.at(i));
+        if (axis == nullptr || axis->isSuppressed() || !axis->isVisible() || axis->id() == m_commandFeatureId ||
+            !axis->axis()) {
+            continue;
+        }
+        axes.push_back(axisLineItem(*axis->axis(), QColor(205, 120, 30), 1.6));
+    }
+    m_viewport->setLayer("constructionAxes", axes);
+}
+
+viewer::DisplayItem MainWindow::axisLineItem(const kernel::Line3& axis, const QColor& color, double width) const {
+    const double size = std::max(20.0, kernel::boundingSize(m_document.body()) * 0.45);
+    const kernel::Point3 o = axis.origin;
+    const kernel::Vec3 d = axis.direction;
+    viewer::DisplayItem item;
+    item.shape = kernel::makeSegment({o.x - d.x * size, o.y - d.y * size, o.z - d.z * size},
+                                     {o.x + d.x * size, o.y + d.y * size, o.z + d.z * size});
+    item.style.color = color;
+    item.style.lineWidth = width;
+    item.style.onTop = false;
+    return item;
 }
 
 namespace {
+
+QIcon axisIcon(ConstructionAxisFeature::Kind kind) {
+    switch (kind) {
+    case ConstructionAxisFeature::Kind::Cylinder:
+        break;
+    case ConstructionAxisFeature::Kind::TwoPoints:
+        return icon("twoPointAxis");
+    case ConstructionAxisFeature::Kind::Edge:
+        return icon("edgeAxis");
+    }
+    return icon("cylinderAxis");
+}
 
 QIcon planeIcon(ConstructionPlaneFeature::Kind kind) {
     switch (kind) {
@@ -4282,6 +4507,9 @@ void MainWindow::refreshPanels() {
         }
         if (const auto* plane = dynamic_cast<const ConstructionPlaneFeature*>(&feature)) {
             return planeIcon(plane->params().kind);
+        }
+        if (const auto* axis = dynamic_cast<const ConstructionAxisFeature*>(&feature)) {
+            return axisIcon(axis->params().kind);
         }
         if (type == "Rectangular Pattern") {
             return icon("rectPattern");
@@ -4378,6 +4606,19 @@ void MainWindow::refreshPanels() {
     root->child(0)->setIcon(0, icon("origin"));
     QTreeWidgetItem* construction = nullptr;
     for (std::size_t i = 0; i < timeline.size(); ++i) {
+        if (const auto* axis = dynamic_cast<const ConstructionAxisFeature*>(&timeline.at(i))) {
+            if (construction == nullptr) {
+                construction = new QTreeWidgetItem(root, {tr("Construction")});
+                construction->setIcon(0, icon("folder"));
+            }
+            auto* item = new QTreeWidgetItem(construction, {QString::fromStdString(axis->name())});
+            item->setIcon(0, axisIcon(axis->params().kind));
+            item->setData(0, kFeatureIdRole, QString::fromStdString(axis->id()));
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+            item->setCheckState(0, axis->isVisible() ? Qt::Checked : Qt::Unchecked);
+            item->setToolTip(0, tr("%1. Double-click to edit.").arg(tr(ConstructionAxisFeature::kindName(axis->params().kind))));
+            continue;
+        }
         const auto* plane = dynamic_cast<const ConstructionPlaneFeature*>(&timeline.at(i));
         if (plane == nullptr) {
             continue;

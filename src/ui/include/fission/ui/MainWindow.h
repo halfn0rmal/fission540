@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fission/core/Document.h"
+#include "fission/features/ConstructionAxisFeature.h"
 #include "fission/features/ConstructionPlaneFeature.h"
 #include "fission/features/DressUpFeature.h"
 #include "fission/features/HoleFeature.h"
@@ -20,6 +21,7 @@
 #include <vector>
 
 class QAction;
+class QColor;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
@@ -33,6 +35,7 @@ class QTreeWidgetItem;
 namespace fission::viewer {
 class OcctViewport;
 struct Pick;
+struct DisplayItem;
 }
 
 namespace fission::ui {
@@ -96,6 +99,11 @@ private:
     void readCommandPanel();
     void startPlane(features::ConstructionPlaneFeature::Kind kind, const std::string& editFeatureId = {});
     void showOriginAxes(bool shown);
+    void startAxis(features::ConstructionAxisFeature::Kind kind, const std::string& editFeatureId = {});
+    void axisClicked(const viewer::Pick& pick);
+    // Construction axes before the marker that have computed, for Revolve and Pattern.
+    [[nodiscard]] std::vector<const features::ConstructionAxisFeature*> availableAxes() const;
+    [[nodiscard]] viewer::DisplayItem axisLineItem(const kernel::Line3& axis, const QColor& color, double width) const;
     std::optional<std::pair<kernel::Plane, std::string>> pickedPlane(const viewer::Pick& pick);
     void planeClicked(const viewer::Pick& pick);
     [[nodiscard]] QString planeSelectionText() const;
@@ -212,6 +220,7 @@ private:
         Revolve,
         DressUp,
         Plane,
+        Axis,
         Hole,
         Pattern,
         Move,
@@ -241,6 +250,8 @@ private:
     QComboBox* m_panelAxis = nullptr;
     QComboBox* m_panelOperation = nullptr;
     features::ConstructionPlaneFeature::Params m_planeParams;
+    features::ConstructionAxisFeature::Params m_axisParams;
+    std::vector<std::string> m_axisChoiceIds; // Revolve / Pattern axis entries: a construction axis id, or empty
     features::HoleFeature::Params m_holeParams;
     features::PatternFeature::Params m_patternParams;
     features::MoveFeature::Params m_moveParams;
@@ -277,7 +288,7 @@ private:
     std::vector<std::string> m_choiceIds; // feature ids behind the first choice (hole sketch, pattern source)
     std::vector<std::string> m_constructionIds; // construction planes shown, by display tag
     std::string m_axisSketchId;     // whose lines m_panelAxis lists
-    std::vector<int> m_axisChoices; // per axis entry: a sketch line index, or -1/-2/-3 for X/Y/Z
+    std::vector<int> m_axisChoices; // per axis entry: a sketch line index, -1/-2/-3 for X/Y/Z, or -10 for m_axisChoiceIds
 
     // Pickable profiles currently shown, indexed by their display tag.
     struct ProfileEntry {
