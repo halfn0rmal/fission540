@@ -302,4 +302,57 @@ kernel::Shape ScaleFeature::execute(const kernel::Shape& input, const core::Comp
     return apply(input, m_params);
 }
 
+bool MoveFeature::setNumber(const std::string& field, double value) {
+    if (field == "X distance") {
+        m_params.dx = value;
+    } else if (field == "Y distance") {
+        m_params.dy = value;
+    } else if (field == "Z distance") {
+        m_params.dz = value;
+    } else if (field == "Angle") {
+        m_params.angle = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool PressPullFeature::setNumber(const std::string& field, double value) {
+    if (field == "Distance") {
+        m_params.distance = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool DraftFeature::setNumber(const std::string& field, double value) {
+    if (field == "Angle") {
+        m_params.angle = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool ThreadFeature::setNumber(const std::string& field, double value) {
+    if (field == "Pitch") {
+        m_params.pitch = value;
+    } else if (field == "Length") {
+        m_params.length = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool ScaleFeature::setNumber(const std::string& field, double value) {
+    if (field == "Scale factor") {
+        m_params.factor = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 } // namespace fission::features

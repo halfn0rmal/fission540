@@ -34,6 +34,7 @@ public:
     MoveFeature(std::string id, std::string name, Params params);
 
     [[nodiscard]] std::string typeName() const override { return m_params.copy ? "Copy" : "Move"; }
+    bool setNumber(const std::string& field, double value) override;
     [[nodiscard]] const Params& params() const { return m_params; }
     void setParams(Params params) { m_params = std::move(params); }
 
@@ -84,6 +85,7 @@ public:
     PressPullFeature(std::string id, std::string name, Params params);
 
     [[nodiscard]] std::string typeName() const override { return "Press Pull"; }
+    bool setNumber(const std::string& field, double value) override;
     [[nodiscard]] const Params& params() const { return m_params; }
     void setParams(Params params) { m_params = std::move(params); }
 
@@ -111,6 +113,7 @@ public:
     DraftFeature(std::string id, std::string name, Params params);
 
     [[nodiscard]] std::string typeName() const override { return "Draft"; }
+    bool setNumber(const std::string& field, double value) override;
     [[nodiscard]] const Params& params() const { return m_params; }
     void setParams(Params params) { m_params = std::move(params); }
 
@@ -136,6 +139,7 @@ public:
     ThreadFeature(std::string id, std::string name, Params params);
 
     [[nodiscard]] std::string typeName() const override { return "Thread"; }
+    bool setNumber(const std::string& field, double value) override;
     [[nodiscard]] const Params& params() const { return m_params; }
     void setParams(Params params) { m_params = params; }
 
@@ -215,6 +219,7 @@ public:
     ScaleFeature(std::string id, std::string name, Params params);
 
     [[nodiscard]] std::string typeName() const override { return "Scale"; }
+    bool setNumber(const std::string& field, double value) override;
     [[nodiscard]] const Params& params() const { return m_params; }
     void setParams(Params params) { m_params = std::move(params); }
 

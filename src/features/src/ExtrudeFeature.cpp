@@ -162,4 +162,19 @@ kernel::Shape ExtrudeFeature::tool(const core::ComputeContext& context, const ke
     return buildTool(*sketch, m_params, body, &context);
 }
 
+bool ExtrudeFeature::setNumber(const std::string& field, double value) {
+    if (field == "Distance") {
+        m_params.distance = value;
+    } else if (field == "Distance 2") {
+        m_params.distance2 = value;
+    } else if (field == "Taper angle") {
+        m_params.taper = value;
+    } else if (field == "Wall thickness") {
+        m_params.thickness = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 } // namespace fission::features

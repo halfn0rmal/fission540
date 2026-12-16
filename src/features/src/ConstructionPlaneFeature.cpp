@@ -17,4 +17,13 @@ kernel::Shape ConstructionPlaneFeature::execute(const kernel::Shape& input, cons
     return input;
 }
 
+bool ConstructionPlaneFeature::setNumber(const std::string& field, double value) {
+    if (field == "Distance") {
+        m_params.offset = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 } // namespace fission::features

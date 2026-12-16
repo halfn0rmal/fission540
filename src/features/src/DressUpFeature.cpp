@@ -63,4 +63,19 @@ kernel::Shape DressUpFeature::execute(const kernel::Shape& input, const core::Co
     return apply(input, m_params);
 }
 
+bool DressUpFeature::setNumber(const std::string& field, double value) {
+    if (field == "Radius") {
+        m_params.size = value;
+    } else if (field == "Distance") {
+        m_params.size = value;
+    } else if (field == "Thickness") {
+        m_params.size = value;
+    } else if (field == "Inside thickness") {
+        m_params.size = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 } // namespace fission::features

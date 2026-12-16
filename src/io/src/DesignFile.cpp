@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -920,6 +921,13 @@ std::string designToJson(const core::Document& document) {
         if (f.isSuppressed()) {
             fj["suppressed"] = true;
         }
+        if (!f.expressions().empty()) {
+            Json ex = Json::object();
+            for (const auto& [field, text] : f.expressions()) {
+                ex[field] = text;
+            }
+            fj["expressions"] = ex;
+        }
         if (const auto* s = dynamic_cast<const features::SketchFeature*>(&f)) {
             fj["type"] = "sketch";
             fj["sketch"] = writeSketch(*s);
@@ -1106,6 +1114,14 @@ void designFromJson(const std::string& text, core::Document& document) {
             throw std::runtime_error(name + ": " + e.what());
         }
         f->setSuppressed(fj.boolean("suppressed", false));
+        if (fj.has("expressions")) {
+            const Json& ex = fj.at("expressions");
+            std::map<std::string, std::string> expressions;
+            for (const std::string& field : ex.keys()) {
+                expressions[field] = ex.at(field).string();
+            }
+            f->setExpressions(std::move(expressions));
+        }
         timeline.insert(std::move(f));
     }
     timeline.setMarker(static_cast<std::size_t>(root.number("marker", static_cast<double>(timeline.size()))));

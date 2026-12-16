@@ -115,4 +115,28 @@ kernel::Shape CoilFeature::tool(const core::ComputeContext& context, const kerne
     return buildTool(m_params, finderFor(context));
 }
 
+bool PipeFeature::setNumber(const std::string& field, double value) {
+    if (field == "Section size") {
+        m_params.diameter = value;
+    } else if (field == "Section thickness") {
+        m_params.wall = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool CoilFeature::setNumber(const std::string& field, double value) {
+    if (field == "Revolutions") {
+        m_params.turns = value;
+    } else if (field == "Height") {
+        m_params.height = value;
+    } else if (field == "Section size") {
+        m_params.section = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 } // namespace fission::features

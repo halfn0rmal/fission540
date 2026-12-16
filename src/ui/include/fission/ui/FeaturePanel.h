@@ -5,6 +5,9 @@
 #include <QDialog>
 #include <QStringList>
 
+#include <map>
+#include <string>
+
 class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
@@ -31,6 +34,10 @@ public:
     QDoubleSpinBox* addAngle(const QString& label, double value);
     QComboBox* addChoice(const QString& label, const QStringList& items, int current = 0);
     QSpinBox* addCount(const QString& label, int value, int minimum = 1, int maximum = 500);
+    // Number fields holding expressions (by their label), for features to keep linked to
+    // parameters; and putting them back when a feature is edited.
+    [[nodiscard]] std::map<std::string, std::string> expressions() const;
+    void setExpressions(const std::map<std::string, std::string>& expressions);
     // Shows or hides the row holding `field` (options that only apply to some choices).
     void setRowVisible(QWidget* field, bool visible);
     void setMessage(const QString& message);

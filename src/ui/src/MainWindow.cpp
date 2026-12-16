@@ -1331,6 +1331,11 @@ void MainWindow::startExtrude(const std::string& editFeatureId) {
     }
 
     m_extrudePanel = new ExtrudePanel(this, m_extrudeParams);
+    if (!m_extrudeFeatureId.empty()) {
+        if (const core::Feature* f = m_document.timeline().find(m_extrudeFeatureId)) {
+            m_extrudePanel->setExpressions(f->expressions());
+        }
+    }
     connect(m_extrudePanel, &ExtrudePanel::changed, this, &MainWindow::updateExtrudePreview);
     connect(m_extrudePanel, &QDialog::accepted, this, [this] { finishExtrude(true); });
     connect(m_extrudePanel, &QDialog::rejected, this, [this] { finishExtrude(false); });
@@ -1355,6 +1360,7 @@ void MainWindow::finishExtrude(bool accepted) {
     m_extrudePanel = nullptr;
     m_extrudePicksTarget = false;
     panel->applyTo(m_extrudeParams);
+    const auto expressions = panel->expressions();
     panel->hide();
     panel->deleteLater();
     m_viewport->clearLayer("preview");
@@ -1371,11 +1377,14 @@ void MainWindow::finishExtrude(bool accepted) {
         if (!m_extrudeFeatureId.empty()) {
             if (auto* feature = dynamic_cast<ExtrudeFeature*>(timeline.find(m_extrudeFeatureId))) {
                 feature->setParams(m_extrudeParams);
+                feature->setExpressions(expressions);
             }
             timeline.setMarker(m_markerBeforeEdit);
         } else {
-            timeline.insert(std::make_unique<ExtrudeFeature>(m_document.nextFeatureId(), uniqueName("Extrude"),
-                                                             m_extrudeParams));
+            auto extrude = std::make_unique<ExtrudeFeature>(m_document.nextFeatureId(), uniqueName("Extrude"),
+                                                            m_extrudeParams);
+            extrude->setExpressions(expressions);
+            timeline.insert(std::move(extrude));
             // As in Fusion, a sketch is hidden once a feature uses it.
             if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(m_extrudeParams.sketchId))) {
                 sketch->setVisible(false);
@@ -2182,6 +2191,7 @@ void MainWindow::finishCommand(bool accepted) {
     }
     readCommandPanel();
     FeaturePanel* panel = m_panel;
+    const auto expressions = panel->expressions();
     m_panel = nullptr;
     panel->hide();
     panel->deleteLater();
@@ -2374,9 +2384,15 @@ void MainWindow::finishCommand(bool accepted) {
         case Command::None:
             break;
         }
+        if (core::Feature* added = timeline.find(id)) {
+            added->setExpressions(expressions);
+        }
     } else if (!m_commandFeatureId.empty()) {
         if (accepted) {
             core::Feature* f = timeline.find(m_commandFeatureId);
+            if (f != nullptr) {
+                f->setExpressions(expressions);
+            }
             if (auto* r = dynamic_cast<RevolveFeature*>(f)) {
                 r->setParams(m_revolveParams);
             } else if (auto* d = dynamic_cast<DressUpFeature*>(f)) {
@@ -2426,6 +2442,11 @@ void MainWindow::finishCommand(bool accepted) {
 }
 
 void MainWindow::openCommandPanel() {
+    if (!m_commandFeatureId.empty()) {
+        if (const core::Feature* f = m_document.timeline().find(m_commandFeatureId)) {
+            m_panel->setExpressions(f->expressions());
+        }
+    }
     connect(m_panel, &FeaturePanel::changed, this, &MainWindow::updateCommandPreview);
     connect(m_panel, &QDialog::accepted, this, [this] { finishCommand(true); });
     connect(m_panel, &QDialog::rejected, this, [this] { finishCommand(false); });

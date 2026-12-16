@@ -71,4 +71,25 @@ kernel::Shape HoleFeature::tool(const core::ComputeContext& context, const kerne
     return buildTool(*sketch, m_params);
 }
 
+bool HoleFeature::setNumber(const std::string& field, double value) {
+    if (field == "Diameter") {
+        m_params.diameter = value;
+    } else if (field == "Depth") {
+        m_params.depth = value;
+    } else if (field == "Drill point") {
+        m_params.tipAngle = value;
+    } else if (field == "Counterbore diameter") {
+        m_params.boreDiameter = value;
+    } else if (field == "Counterbore depth") {
+        m_params.boreDepth = value;
+    } else if (field == "Countersink diameter") {
+        m_params.sinkDiameter = value;
+    } else if (field == "Countersink angle") {
+        m_params.sinkAngle = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 } // namespace fission::features

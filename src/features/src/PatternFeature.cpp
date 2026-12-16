@@ -78,4 +78,17 @@ kernel::Shape PatternFeature::execute(const kernel::Shape& input, const core::Co
     return apply(input, m_params, context);
 }
 
+bool PatternFeature::setNumber(const std::string& field, double value) {
+    if (field == "Angle") {
+        m_params.angle = value;
+    } else if (field == "Spacing") {
+        m_params.spacing1 = value;
+    } else if (field == "Spacing 2") {
+        m_params.spacing2 = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 } // namespace fission::features

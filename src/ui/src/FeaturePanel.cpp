@@ -5,11 +5,15 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
 #include "fission/core/Expression.h"
+
+#include <algorithm>
+#include <cmath>
 
 namespace fission::ui {
 
@@ -74,6 +78,22 @@ class ExpressionSpinBox : public QDoubleSpinBox {
 public:
     using QDoubleSpinBox::QDoubleSpinBox;
 
+    // What was typed, if it was an expression and still gives the value shown.
+    [[nodiscard]] QString expression() const {
+        if (m_typed.isEmpty() || core::isPlainNumber(m_typed.toStdString())) {
+            return {};
+        }
+        const auto v = core::evaluate(m_typed.toStdString(), lookup());
+        return v && std::abs(*v - value()) <= 1e-9 * std::max(1.0, std::abs(*v)) ? m_typed : QString();
+    }
+    void setExpression(const QString& text) {
+        if (const auto v = core::evaluate(text.toStdString(), lookup())) {
+            m_typed = text;
+            setValue(*v);
+            lineEdit()->setText(prefix() + textFromValue(value()) + suffix());
+        }
+    }
+
 protected:
     [[nodiscard]] QString stripped(const QString& text) const {
         QString t = text.trimmed();
@@ -91,10 +111,24 @@ protected:
         return core::evaluate(t.toStdString(), lookup()) ? QValidator::Acceptable : QValidator::Intermediate;
     }
     double valueFromText(const QString& text) const override {
-        const auto v = core::evaluate(stripped(text).replace(',', '.').toStdString(), lookup());
+        const QString t = stripped(text).replace(',', '.');
+        const auto v = core::evaluate(t.toStdString(), lookup());
+        if (v) {
+            m_typed = t; // kept so the box goes on showing it, as Fusion's do
+        }
         return v ? *v : value();
     }
+    QString textFromValue(double v) const override {
+        const QString e = expression();
+        if (!e.isEmpty() && std::abs(v - value()) <= 1e-12) {
+            return e;
+        }
+        return QDoubleSpinBox::textFromValue(v);
+    }
     void fixup(QString& text) const override { text = textFromValue(value()); }
+
+private:
+    mutable QString m_typed;
 };
 
 } // namespace
@@ -106,6 +140,7 @@ QDoubleSpinBox* FeaturePanel::addLength(const QString& label, double value, doub
     box->setRange(minimum, 1.0e6);
     box->setDecimals(3);
     box->setSuffix(" mm");
+    box->setProperty("field", label);
     box->setValue(value);
     box->setKeyboardTracking(false);
     box->setMinimumWidth(120);
@@ -119,6 +154,7 @@ QDoubleSpinBox* FeaturePanel::addAngle(const QString& label, double value) {
     box->setRange(-360.0, 360.0);
     box->setDecimals(2);
     box->setSuffix(QString::fromUtf8(" \xC2\xB0"));
+    box->setProperty("field", label);
     box->setValue(value);
     box->setKeyboardTracking(false);
     box->setMinimumWidth(120);
@@ -145,6 +181,35 @@ QSpinBox* FeaturePanel::addCount(const QString& label, int value, int minimum, i
     connect(box, &QSpinBox::valueChanged, this, &FeaturePanel::changed);
     addRow(label, box);
     return box;
+}
+
+std::map<std::string, std::string> FeaturePanel::expressions() const {
+    std::map<std::string, std::string> out;
+    for (const QDoubleSpinBox* spin : findChildren<QDoubleSpinBox*>()) {
+        const auto* box = dynamic_cast<const ExpressionSpinBox*>(spin);
+        if (box == nullptr) {
+            continue;
+        }
+        const QString e = box->expression();
+        if (!e.isEmpty() && !box->isHidden() && box->isEnabled()) {
+            out[box->property("field").toString().toStdString()] = e.toStdString();
+        }
+    }
+    return out;
+}
+
+void FeaturePanel::setExpressions(const std::map<std::string, std::string>& expressions) {
+    for (QDoubleSpinBox* spin : findChildren<QDoubleSpinBox*>()) {
+        auto* box = dynamic_cast<ExpressionSpinBox*>(spin);
+        if (box == nullptr) {
+            continue;
+        }
+        const auto it = expressions.find(box->property("field").toString().toStdString());
+        if (it != expressions.end()) {
+            const QSignalBlocker block(box);
+            box->setExpression(QString::fromStdString(it->second));
+        }
+    }
 }
 
 void FeaturePanel::setRowVisible(QWidget* field, bool visible) {

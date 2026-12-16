@@ -1,6 +1,8 @@
 #include "fission/core/Document.h"
 #include "fission/core/Expression.h"
+#include "fission/features/ExtrudeFeature.h"
 #include "fission/features/SketchFeature.h"
+#include "fission/kernel/Properties.h"
 #include "fission/io/DesignFile.h"
 #include "fission/sketch/Solver.h"
 
@@ -89,4 +91,43 @@ TEST_CASE("A sketch dimension follows its parameter", "[parameters]") {
     doc.parameters().setList({});
     doc.recompute();
     CHECK(doc.timeline().at(0).state() == core::FeatureState::Error);
+}
+
+TEST_CASE("A feature's typed expression follows its parameter", "[parameters]") {
+    core::Document doc;
+    doc.parameters().setList({{"tall", "4", "", 0.0, ""}});
+    sketch::Sketch s;
+    s.addLine({0, 0}, {10, 0});
+    s.addLine({10, 0}, {10, 5});
+    s.addLine({10, 5}, {0, 5});
+    s.addLine({0, 5}, {0, 0});
+    auto sk = std::make_unique<features::SketchFeature>("s", "Sketch1", kernel::Plane::xy(), "XY");
+    sk->setSketch(s);
+    doc.timeline().insert(std::move(sk));
+    features::ExtrudeFeature::Params p;
+    p.sketchId = "s";
+    p.profiles = {{5.0, 2.5}};
+    p.distance = 1.0; // replaced by the expression
+    auto ex = std::make_unique<features::ExtrudeFeature>("e", "Extrude1", p);
+    ex->setExpressions({{"Distance", "tall * 2 + 1 mm"}});
+    doc.timeline().insert(std::move(ex));
+    doc.recompute();
+    CHECK_THAT(kernel::volume(doc.body()), WithinAbs(50.0 * 9.0, 1e-6));
+    doc.parameters().setList({{"tall", "1", "", 0.0, ""}});
+    doc.recompute();
+    CHECK_THAT(kernel::volume(doc.body()), WithinAbs(50.0 * 3.0, 1e-6));
+
+    const std::string text = io::designToJson(doc);
+    core::Document loaded;
+    io::designFromJson(text, loaded);
+    loaded.recompute();
+    CHECK(loaded.timeline().at(1).expressions().at("Distance") == "tall * 2 + 1 mm");
+    CHECK(io::designToJson(loaded) == text);
+    CHECK_THAT(kernel::volume(loaded.body()), WithinAbs(150.0, 1e-6));
+
+    // A parameter that has gone is the feature's error.
+    doc.parameters().setList({});
+    doc.recompute();
+    CHECK(doc.timeline().at(1).state() == core::FeatureState::Error);
+    CHECK(doc.timeline().at(1).errorMessage().find("Distance") != std::string::npos);
 }

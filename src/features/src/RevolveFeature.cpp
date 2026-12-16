@@ -49,4 +49,13 @@ kernel::Shape RevolveFeature::tool(const core::ComputeContext& context, const ke
     return buildTool(*sketch, m_params);
 }
 
+bool RevolveFeature::setNumber(const std::string& field, double value) {
+    if (field == "Angle") {
+        m_params.angle = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 } // namespace fission::features

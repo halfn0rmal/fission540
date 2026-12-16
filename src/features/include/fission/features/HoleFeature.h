@@ -38,6 +38,7 @@ public:
     HoleFeature(std::string id, std::string name, Params params);
 
     [[nodiscard]] std::string typeName() const override { return "Hole"; }
+    bool setNumber(const std::string& field, double value) override;
     [[nodiscard]] const Params& params() const { return m_params; }
     void setParams(Params params) { m_params = std::move(params); }
 

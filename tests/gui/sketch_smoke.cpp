@@ -960,16 +960,35 @@ int main(int argc, char* argv[]) {
                 size = l->text();
             }
         }
+        // Not the full length: `wall / 4` (7.1 mm), kept linked to the parameter.
+        for (QComboBox* c : threadPanel->findChildren<QComboBox*>()) {
+            if (c->findText("No") >= 0) {
+                c->setCurrentIndex(c->findText("No"));
+            }
+        }
+        QTest::qWait(200);
+        QLineEdit* lengthEdit = threadPanel->findChildren<QDoubleSpinBox*>().at(1)->findChild<QLineEdit*>();
+        lengthEdit->selectAll();
+        QTest::keyClicks(lengthEdit, "wall / 4");
+        QTest::keyClick(lengthEdit, Qt::Key_Tab);
+        QTest::qWait(600);
+        const QString shown = lengthEdit->text();
         screenshot("9p-thread");
         accept(threadPanel);
         const auto& tl6 = w.document().timeline();
         const auto& last = tl6.at(tl6.size() - 1);
         const double removed = before - kernel::volume(w.document().body());
-        std::printf("thread: %s %s, size '%s', removed %.1f mm3 (about 190)\n", last.typeName().c_str(),
-                    last.state() == core::FeatureState::Ok ? "ok" : last.errorMessage().c_str(), qPrintable(size),
-                    removed);
+        const auto linked = last.expressions();
+        const auto* threadFeature = dynamic_cast<const features::ThreadFeature*>(&last);
+        std::printf("thread: %s %s, size '%s', removed %.1f mm3 (about 90), length box '%s', linked %s, length %.3f\n",
+                    last.typeName().c_str(), last.state() == core::FeatureState::Ok ? "ok" : last.errorMessage().c_str(),
+                    qPrintable(size), removed, qPrintable(shown),
+                    linked.count("Length") != 0 ? linked.at("Length").c_str() : "NOT LINKED",
+                    threadFeature != nullptr ? threadFeature->params().length : -1.0);
         ok = ok && last.typeName() == "Thread" && last.state() == core::FeatureState::Ok &&
-             size.startsWith("M10 x 1.5") && removed > 150.0 && removed < 250.0;
+             size.startsWith("M10 x 1.5") && removed > 60.0 && removed < 130.0 && shown.startsWith("wall / 4") &&
+             linked.count("Length") != 0 && linked.at("Length") == "wall / 4" && threadFeature != nullptr &&
+             near(threadFeature->params().length, 7.1, 1e-9);
     }
 
     // Appearance: the raised copy of the plate in polished brass.
