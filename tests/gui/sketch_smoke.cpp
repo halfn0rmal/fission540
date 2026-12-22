@@ -1105,6 +1105,37 @@ int main(int argc, char* argv[]) {
         std::printf("properties: material '%s', mass '%s'\n", qPrintable(material), qPrintable(mass));
         ok = ok && material == "Brass - Polished" && !mass.isEmpty();
     }
+    // Rectangular Pattern of bodies: the threaded shaft twice along X, 30 apart.
+    {
+        const kernel::Shape before = w.document().body();
+        const int solidsBefore = kernel::solidCount(before);
+        const double s45 = 5.0 * std::sqrt(0.5);
+        const kernel::Point3 onShaft{140 + s45, -s45, 12};
+        const auto shaft = kernel::solidAt(before, onShaft, 0.5);
+        const double shaftVolume = shaft ? kernel::volume(kernel::solidsOf(before)[static_cast<std::size_t>(*shaft)]) : 0.0;
+        trigger("Rectangular Pattern");
+        QTest::qWait(300);
+        QDialog* bodyPattern = panelTitled("Rectangular Pattern");
+        for (QComboBox* c : bodyPattern->findChildren<QComboBox*>()) {
+            if (c->findText("Bodies") >= 0 && c->findText("Features") >= 0) {
+                c->setCurrentIndex(c->findText("Bodies"));
+            }
+        }
+        QTest::qWait(300);
+        click(at(onShaft.x, onShaft.y, onShaft.z));
+        QTest::qWait(300);
+        bodyPattern->findChildren<QSpinBox*>().at(0)->setValue(2);
+        bodyPattern->findChildren<QDoubleSpinBox*>().at(0)->setValue(30.0);
+        QTest::qWait(400);
+        screenshot("9t-body-pattern");
+        accept(bodyPattern);
+        const kernel::Shape after = w.document().body();
+        const double added = kernel::volume(after) - kernel::volume(before);
+        std::printf("body pattern: %d -> %d bodies, added %.3f (expected %.3f)\n", solidsBefore,
+                    kernel::solidCount(after), added, shaftVolume);
+        ok = ok && shaft && kernel::solidCount(after) == solidsBefore + 1 && near(added, shaftVolume, 1e-4) &&
+             kernel::solidAt(after, {onShaft.x + 30.0, onShaft.y, onShaft.z}, 0.5).has_value();
+    }
     const double savedVolume = kernel::volume(w.document().body());
 
     // Save, reopen, and check the design rebuilds the same.
@@ -1116,7 +1147,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 28 &&
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 29 &&
          w.document().appearances().size() == 1;
     screenshot("8-reopened");
     QFile::remove(file);

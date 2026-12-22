@@ -251,6 +251,7 @@ private:
     QDoubleSpinBox* m_panelSize = nullptr;
     QComboBox* m_panelAxis = nullptr;
     QComboBox* m_panelOperation = nullptr;
+    QComboBox* m_panelObjects = nullptr; // Pattern: features or bodies
     features::ConstructionPlaneFeature::Params m_planeParams;
     features::ConstructionAxisFeature::Params m_axisParams;
     int m_propertiesBody = -1; // Properties: the solid shown

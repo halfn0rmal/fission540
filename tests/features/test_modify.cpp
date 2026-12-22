@@ -617,3 +617,45 @@ TEST_CASE("Rectangular pattern along a construction axis", "[axis][pattern]") {
     copy.recompute();
     CHECK_THAT(kernel::volume(copy.body()), WithinRel(kernel::volume(doc.body()), 1e-9));
 }
+
+TEST_CASE("Patterns of bodies make new bodies", "[pattern]") {
+    core::Document doc;
+    block(doc);
+    features::PatternFeature::Params p;
+    p.objects = features::PatternFeature::Objects::Bodies;
+    p.bodies = {{20, 20, 10}};
+    p.count1 = 3;
+    p.spacing1 = 50.0;
+    p.count2 = 2;
+    p.spacing2 = 50.0;
+    doc.timeline().insert(std::make_unique<features::PatternFeature>("p", "Pattern1", p));
+    doc.recompute();
+    REQUIRE(doc.timeline().at(1).state() == core::FeatureState::Ok);
+    CHECK(kernel::solidCount(doc.body()) == 6);
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(6.0 * 16000.0, 1e-9));
+    CHECK(kernel::solidAt(doc.body(), {120, 70, 5}, 1e-6).has_value()); // the far corner copy
+
+    core::Document copy;
+    io::designFromJson(io::designToJson(doc), copy);
+    copy.recompute();
+    CHECK(kernel::solidCount(copy.body()) == 6);
+
+    core::Document round;
+    block(round);
+    features::PatternFeature::Params c;
+    c.kind = features::PatternFeature::Kind::Circular;
+    c.objects = features::PatternFeature::Objects::Bodies;
+    c.bodies = {{20, 20, 10}};
+    c.count = 4;
+    round.timeline().insert(std::make_unique<features::PatternFeature>("p", "Pattern1", c));
+    round.recompute();
+    REQUIRE(round.timeline().at(1).state() == core::FeatureState::Ok);
+    CHECK(kernel::solidCount(round.body()) == 4);
+    CHECK(kernel::solidAt(round.body(), {-20, -20, 5}, 1e-6).has_value()); // turned half way round
+
+    // Nothing picked: an error, not a silent no-op.
+    c.bodies.clear();
+    round.timeline().insert(std::make_unique<features::PatternFeature>("q", "Pattern2", c));
+    round.recompute();
+    CHECK(round.timeline().at(2).state() == core::FeatureState::Error);
+}

@@ -1,7 +1,9 @@
 #include "fission/features/PatternFeature.h"
 
+#include "fission/features/BodyFeatures.h"
 #include "fission/features/ConstructionAxisFeature.h"
 #include "fission/features/ToolFeature.h"
+#include "fission/kernel/Compound.h"
 #include "fission/kernel/Error.h"
 #include "fission/kernel/Modify.h"
 
@@ -31,11 +33,12 @@ PatternFeature::PatternFeature(std::string id, std::string name, Params params)
     : core::Feature(std::move(id), std::move(name)), m_params(std::move(params)) {}
 
 kernel::Shape PatternFeature::apply(const kernel::Shape& input, const Params& p, const core::ComputeContext& context) {
-    if (p.features.empty()) {
-        throw kernel::KernelError("No features selected to pattern");
+    const bool bodies = p.objects == Objects::Bodies;
+    if (bodies ? p.bodies.empty() : p.features.empty()) {
+        throw kernel::KernelError(bodies ? "No bodies selected to pattern" : "No features selected to pattern");
     }
     std::vector<const ToolFeature*> sources;
-    for (const std::string& id : p.features) {
+    for (const std::string& id : bodies ? std::vector<std::string>{} : p.features) {
         const auto* f = dynamic_cast<const ToolFeature*>(context.earlier(id));
         if (f == nullptr) {
             throw kernel::KernelError("A patterned feature is missing, suppressed or later in the timeline");
@@ -64,9 +67,8 @@ kernel::Shape PatternFeature::apply(const kernel::Shape& input, const Params& p,
     };
     const kernel::Vec3 d1 = p.kind == Kind::Rectangular ? along(p.direction1, p.direction1FeatureId) : kernel::Vec3{};
     const kernel::Vec3 d2 = p.kind == Kind::Rectangular ? along(p.direction2, p.direction2FeatureId) : kernel::Vec3{};
-    kernel::Shape body = input;
-    for (const ToolFeature* f : sources) {
-        const kernel::Shape tool = f->tool(context, input);
+    // Copies of a shape at every place but the first.
+    auto copiesOf = [&](const kernel::Shape& tool) {
         std::vector<kernel::Shape> copies;
         if (p.kind == Kind::Rectangular) {
             const int n1 = std::max(1, p.count1);
@@ -89,6 +91,21 @@ kernel::Shape PatternFeature::apply(const kernel::Shape& input, const Params& p,
                 copies.push_back(kernel::rotated(tool, centre, turnAxis, step * i));
             }
         }
+        return copies;
+    };
+    if (bodies) {
+        const auto picked = resolveBodies(input, p.bodies);
+        std::vector<kernel::Shape> out = kernel::solidsOf(input);
+        for (int index : picked) {
+            for (const kernel::Shape& copy : copiesOf(out[static_cast<std::size_t>(index)])) {
+                out.push_back(copy);
+            }
+        }
+        return out.size() == 1 ? out.front() : kernel::makeCompound(out);
+    }
+    kernel::Shape body = input;
+    for (const ToolFeature* f : sources) {
+        const std::vector<kernel::Shape> copies = copiesOf(f->tool(context, input));
         if (copies.empty()) {
             continue;
         }

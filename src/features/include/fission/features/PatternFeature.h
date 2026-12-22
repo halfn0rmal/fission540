@@ -8,8 +8,9 @@
 
 namespace fission::features {
 
-// Fusion's Rectangular and Circular Pattern of features: repeats what earlier Extrude,
-// Revolve or Hole features add or remove, combining each copy the way the feature did.
+// Fusion's Rectangular and Circular Pattern. Of features: repeats what earlier Extrude,
+// Revolve or Hole features add or remove, combining each copy the way the feature did. Of
+// bodies: copies of the chosen bodies, each a new body.
 class PatternFeature : public core::Feature {
 public:
     enum class Kind {
@@ -22,9 +23,16 @@ public:
         Z,
     };
 
+    enum class Objects {
+        Features,
+        Bodies,
+    };
+
     struct Params {
         Kind kind = Kind::Rectangular;
+        Objects objects = Objects::Features;
         std::vector<std::string> features;
+        std::vector<kernel::Point3> bodies; // a point on each patterned body
         // Rectangular: count along each direction, spacing between copies (negative flips).
         Axis direction1 = Axis::X;
         int count1 = 3;

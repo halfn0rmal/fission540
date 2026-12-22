@@ -659,6 +659,10 @@ Json writePattern(const features::PatternFeature& f) {
         ids.push(id);
     }
     j["features"] = ids;
+    if (p.objects == features::PatternFeature::Objects::Bodies) {
+        j["objects"] = "bodies";
+        j["bodies"] = pointsJson(p.bodies);
+    }
     j["direction1"] = kPatternAxes.name(p.direction1);
     j["count1"] = p.count1;
     j["spacing1"] = p.spacing1;
@@ -685,6 +689,10 @@ std::unique_ptr<core::Feature> readPattern(const std::string& id, const std::str
     p.kind = kPatternKinds.value(j.at("kind").string());
     for (const Json& f : j.at("features").items()) {
         p.features.push_back(f.string());
+    }
+    if (j.string("objects", "features") == "bodies") {
+        p.objects = features::PatternFeature::Objects::Bodies;
+        p.bodies = readPoints(j.at("bodies"));
     }
     p.direction1 = kPatternAxes.value(j.at("direction1").string());
     p.count1 = j.at("count1").integer();

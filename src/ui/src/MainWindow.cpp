@@ -1823,6 +1823,11 @@ void MainWindow::readCommandPanel() {
     }
     if (m_command == Command::Pattern) {
         PatternFeature::Params& p = m_patternParams;
+        p.objects = m_panelObjects->currentIndex() == 1 ? PatternFeature::Objects::Bodies
+                                                        : PatternFeature::Objects::Features;
+        const bool bodies = p.objects == PatternFeature::Objects::Bodies;
+        m_panelChoices[0]->setEnabled(!bodies);
+        m_panelSelection->setEnabled(bodies);
         const int source = m_panelChoices[0]->currentIndex();
         p.features.clear();
         if (source >= 0 && source < static_cast<int>(m_choiceIds.size())) {
@@ -1965,13 +1970,20 @@ void MainWindow::updateCommandPreview() {
         return;
     }
     if (m_command == Command::Pattern) {
+        const bool bodies = m_patternParams.objects == PatternFeature::Objects::Bodies;
+        if (bodies) {
+            showBodySelection();
+        } else {
+            m_viewport->clearLayer("picked");
+            m_panelSelection->setText(tr("Choose Bodies to pick them"));
+        }
         try {
             const TimelineContext context(m_document.timeline());
-            m_viewport->setBody(PatternFeature::apply(m_commandInput, m_patternParams, context));
+            m_viewport->setBody(PatternFeature::apply(m_commandInput, m_patternParams, context), bodies);
             m_panel->setMessage({});
         } catch (const std::exception& e) {
-            m_viewport->setBody(m_commandInput);
-            m_panel->setMessage(QString::fromUtf8(e.what()));
+            m_viewport->setBody(m_commandInput, bodies);
+            m_panel->setMessage(bodies && m_patternParams.bodies.empty() ? QString() : QString::fromUtf8(e.what()));
         }
         return;
     }
@@ -2401,7 +2413,10 @@ void MainWindow::finishCommand(bool accepted) {
         problem = m_holeParams.sketchId.empty() ? tr("Hole cancelled: no sketch with points") : QString();
         break;
     case Command::Pattern:
-        problem = m_patternParams.features.empty() ? tr("Pattern cancelled: nothing to pattern") : QString();
+        problem = (m_patternParams.objects == PatternFeature::Objects::Bodies ? m_patternParams.bodies.empty()
+                                                                              : m_patternParams.features.empty())
+                      ? tr("Pattern cancelled: nothing to pattern")
+                      : QString();
         break;
     case Command::Move:
         problem = m_moveParams.bodies.empty() ? tr("Move cancelled: no bodies were selected") : QString();
@@ -2995,6 +3010,18 @@ void MainWindow::startHole(const std::string& editFeatureId) {
     statusBar()->showMessage(tr("Hole: one hole at every point of the chosen sketch"));
 }
 
+namespace {
+
+// A point on a solid, to refer to it by.
+kernel::Point3 bodyRef(const kernel::Shape& solid) {
+    const auto edges = kernel::edgesOf(solid);
+    return edges.empty() ? kernel::boxCentre(solid) : kernel::edgeMidpoint(edges.front());
+}
+
+bool noBody(const kernel::Shape& body) { return body.isNull() || kernel::solidCount(body) == 0; }
+
+} // namespace
+
 void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& editFeatureId) {
     if (busy()) {
         return;
@@ -3020,14 +3047,23 @@ void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& edit
             names << QString::fromStdString(f.name());
         }
     }
-    if (m_choiceIds.empty() || m_document.body().isNull()) {
+    if (noBody(m_document.body())) {
         if (!m_commandFeatureId.empty()) {
             timeline.setMarker(m_markerBeforeEdit);
             recompute();
         }
         m_commandFeatureId.clear();
-        statusBar()->showMessage(tr("Pattern: there is no Extrude, Revolve or Hole to repeat yet"), 6000);
+        statusBar()->showMessage(tr("Pattern: there is no body or feature to repeat yet"), 6000);
         return;
+    }
+    if (m_choiceIds.empty()) {
+        m_patternParams.objects = PatternFeature::Objects::Bodies; // nothing else to repeat
+    }
+    if (m_patternParams.objects == PatternFeature::Objects::Bodies && m_patternParams.bodies.empty()) {
+        const auto solids = kernel::solidsOf(m_document.body());
+        if (solids.size() == 1) {
+            m_patternParams.bodies = {bodyRef(solids.front())};
+        }
     }
     int current = 0;
     for (std::size_t i = 0; i < m_choiceIds.size(); ++i) {
@@ -3041,7 +3077,13 @@ void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& edit
     const bool circular = p.kind == PatternFeature::Kind::Circular;
     m_panel = new FeaturePanel(this, circular ? tr("Circular Pattern") : tr("Rectangular Pattern"));
     const QStringList axes{tr(kAxisNames[0]), tr(kAxisNames[1]), tr(kAxisNames[2])};
+    m_panelObjects = m_panel->addChoice(tr("Object Type"), {tr("Features"), tr("Bodies")},
+                                        p.objects == PatternFeature::Objects::Bodies ? 1 : 0);
+    m_panelSelection = m_panel->addSelection(tr("Bodies"));
     m_panelChoices.push_back(m_panel->addChoice(tr("Feature"), names, current));
+    if (m_choiceIds.empty()) {
+        m_panelObjects->setEnabled(false);
+    }
     // The origin axes, then any construction axes.
     QStringList axisNames = axes;
     m_axisChoiceIds = {{}, {}, {}};
@@ -3069,8 +3111,8 @@ void MainWindow::startPattern(PatternFeature::Kind kind, const std::string& edit
         m_panelLengths.push_back(m_panel->addLength(tr("Spacing 2"), p.spacing2));
     }
     openCommandPanel();
-    statusBar()->showMessage(circular ? tr("Circular Pattern: copies of the feature around an origin axis")
-                                      : tr("Rectangular Pattern: copies of the feature along one or two directions"));
+    statusBar()->showMessage(circular ? tr("Circular Pattern: copies of a feature or bodies around an axis")
+                                      : tr("Rectangular Pattern: copies of a feature or bodies along one or two directions"));
 }
 
 bool MainWindow::pickingBody() const {
@@ -3078,7 +3120,8 @@ bool MainWindow::pickingBody() const {
            m_command == Command::PressPull || m_command == Command::Combine || m_command == Command::Split ||
            m_command == Command::Scale || m_command == Command::Measure || m_command == Command::Properties ||
            m_command == Command::Draft ||
-           m_command == Command::Appearance || m_command == Command::Thread;
+           m_command == Command::Appearance || m_command == Command::Thread ||
+           (m_command == Command::Pattern && m_patternParams.objects == PatternFeature::Objects::Bodies);
 }
 
 std::vector<kernel::Point3>* MainWindow::pickedBodies() {
@@ -3093,22 +3136,12 @@ std::vector<kernel::Point3>* MainWindow::pickedBodies() {
         return &m_scaleParams.bodies;
     case Command::Combine:
         return &m_combineParams.tools;
+    case Command::Pattern:
+        return &m_patternParams.bodies;
     default:
         return &m_moveParams.bodies;
     }
 }
-
-namespace {
-
-// A point on a solid, to refer to it by.
-kernel::Point3 bodyRef(const kernel::Shape& solid) {
-    const auto edges = kernel::edgesOf(solid);
-    return edges.empty() ? kernel::boxCentre(solid) : kernel::edgeMidpoint(edges.front());
-}
-
-bool noBody(const kernel::Shape& body) { return body.isNull() || kernel::solidCount(body) == 0; }
-
-} // namespace
 
 void MainWindow::startMove(const std::string& editFeatureId) {
     if (busy()) {
@@ -4021,7 +4054,8 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
     }
     if ((m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull ||
          m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale ||
-         m_command == Command::Draft || m_command == Command::Thread) &&
+         m_command == Command::Draft || m_command == Command::Thread ||
+         (m_command == Command::Pattern && m_patternParams.objects == PatternFeature::Objects::Bodies)) &&
         pick && pick->layer == "body" && pick->point) {
         bodyCommandClick(*pick->point);
         return;
