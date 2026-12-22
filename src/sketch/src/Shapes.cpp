@@ -265,6 +265,16 @@ std::vector<int> mirror(Sketch& s, const std::vector<int>& geometries, int mirro
             m.a = reflect(m.a);
             m.c = reflect(m.c);
             break;
+        case GeomType::EllipticalArc: {
+            const Vec2 a = reflect(m.b);
+            const Vec2 b = reflect(m.a);
+            m.a = a;
+            m.b = b;
+            m.c = reflect(m.c);
+            m.major = reflect(m.major);
+            swapped[g] = true;
+            break;
+        }
         case GeomType::Spline:
             m.a = reflect(m.a);
             m.b = reflect(m.b);

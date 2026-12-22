@@ -59,13 +59,14 @@ using sketch::ConstraintType;
 using sketch::GeomType;
 using sketch::Role;
 
-constexpr Names<GeomType, 6> kGeomTypes{{{
+constexpr Names<GeomType, 7> kGeomTypes{{{
     {GeomType::Point, "point"},
     {GeomType::Line, "line"},
     {GeomType::Circle, "circle"},
     {GeomType::Arc, "arc"},
     {GeomType::Spline, "spline"},
     {GeomType::Ellipse, "ellipse"},
+    {GeomType::EllipticalArc, "ellipticalArc"},
 }}};
 
 constexpr Names<Role, 4> kRoles{{{
@@ -238,6 +239,13 @@ Json writeSketch(const features::SketchFeature& f) {
             gj["a"] = vec2(g.a);
             gj["r"] = g.r;
             break;
+        case GeomType::EllipticalArc:
+            gj["c"] = vec2(g.c);
+            gj["major"] = vec2(g.major);
+            gj["r"] = g.r;
+            gj["a"] = vec2(g.a);
+            gj["b"] = vec2(g.b);
+            break;
         case GeomType::Spline: {
             gj["a"] = vec2(g.a);
             gj["b"] = vec2(g.b);
@@ -323,6 +331,9 @@ std::unique_ptr<core::Feature> readSketch(const std::string& id, const std::stri
         }
         if (gj.has("c")) {
             g.c = readVec2(gj.at("c"));
+        }
+        if (gj.has("major")) {
+            g.major = readVec2(gj.at("major"));
         }
         g.r = gj.number("r", 0.0);
         if (gj.has("fit")) {

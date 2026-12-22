@@ -6,6 +6,7 @@
 #include "fission/io/DesignFile.h"
 #include "fission/kernel/Primitives.h"
 #include "fission/kernel/Properties.h"
+#include "fission/sketch/Edit.h"
 #include "fission/sketch/Solver.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -152,6 +153,38 @@ TEST_CASE("Ellipses are saved, loaded and extruded", "[io][design]") {
     const auto& b = static_cast<const features::SketchFeature&>(loaded.timeline().at(0));
     CHECK(b.sketch().geometries().back().type == sketch::GeomType::Ellipse);
     CHECK(b.sketch().geometries().back().r == 5.0);
+    CHECK(io::designToJson(loaded) == text);
+    CHECK_THAT(kernel::volume(loaded.body()), WithinRel(kernel::volume(doc.body()), 1e-12));
+}
+
+TEST_CASE("A trimmed ellipse extrudes, saves and loads as an elliptical arc", "[io][design]") {
+    core::Document doc;
+    sketch::Sketch s;
+    const int e = s.addEllipse({0, 0}, {15, 0}, 5);
+    const int l = s.addLine({0, -8}, {0, 8});
+    REQUIRE(sketch::trim(s, e, {14, 1}));  // keep the left half
+    REQUIRE(sketch::trim(s, l, {0, 7}));   // and the line only between the ends
+    REQUIRE(sketch::trim(s, l, {0, -7}));
+    REQUIRE(s.geometry(e).type == sketch::GeomType::EllipticalArc);
+    auto sketchFeature =
+        std::make_unique<features::SketchFeature>(doc.nextFeatureId(), "Sketch1", kernel::Plane::xy(), "XY");
+    sketchFeature->setSketch(s);
+    const std::string sketchId = sketchFeature->id();
+    doc.timeline().insert(std::move(sketchFeature));
+    features::ExtrudeFeature::Params p;
+    p.sketchId = sketchId;
+    p.profiles = {{-5.0, 0.0}};
+    p.distance = 2.0;
+    doc.timeline().insert(std::make_unique<features::ExtrudeFeature>(doc.nextFeatureId(), "Extrude1", p));
+    doc.recompute();
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(std::numbers::pi * 15.0 * 5.0, 1e-6));
+
+    const std::string text = io::designToJson(doc);
+    core::Document loaded;
+    io::designFromJson(text, loaded);
+    loaded.recompute();
+    const auto& b = static_cast<const features::SketchFeature&>(loaded.timeline().at(0));
+    CHECK(b.sketch().geometry(e).type == sketch::GeomType::EllipticalArc);
     CHECK(io::designToJson(loaded) == text);
     CHECK_THAT(kernel::volume(loaded.body()), WithinRel(kernel::volume(doc.body()), 1e-12));
 }

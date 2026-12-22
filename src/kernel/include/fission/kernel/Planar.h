@@ -39,6 +39,8 @@ struct PlanarCurve {
         Arc,       // centre (cx, cy), radius r, counter-clockwise from (x0, y0) to (x1, y1)
         Spline,    // smooth through `points` (u, v pairs); `closed` joins the last to the first
         Ellipse,   // centre (cx, cy), major axis ending at (x0, y0), minor radius r
+        EllipticalArc, // the ellipse centred (cx, cy), major axis ending at (ax, ay), minor
+                       // radius r; counter-clockwise from (x0, y0) to (x1, y1)
     };
     Kind kind = Kind::Line;
     double x0 = 0.0;
@@ -48,6 +50,8 @@ struct PlanarCurve {
     double cx = 0.0;
     double cy = 0.0;
     double r = 0.0;
+    double ax = 0.0;
+    double ay = 0.0;
     std::vector<std::array<double, 2>> points;
     bool closed = false;
 };
@@ -76,8 +80,9 @@ int findProfile(const Plane& plane, const std::vector<Profile>& profiles, double
 std::optional<Plane> planeOfFace(const Shape& face);
 
 // Model edges flattened onto a sketch plane, for Project. Lines project to lines; circles
-// and arcs whose plane is parallel to the sketch project to circles and arcs. Anything else
-// (e.g. a circle seen edge-on, splines) is counted in `skipped`.
+// and arcs whose plane is parallel to the sketch project to circles and arcs, tilted ones
+// and ellipses to ellipses and elliptical arcs. Anything else (a circle seen edge-on,
+// splines) is counted in `skipped`.
 struct Projection {
     std::vector<PlanarCurve> curves;
     int skipped = 0;

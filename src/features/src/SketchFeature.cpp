@@ -55,6 +55,18 @@ kernel::PlanarCurve SketchFeature::toPlanarCurve(const sketch::Geometry& g) {
         c.y0 = g.a.y;
         c.r = g.r;
         break;
+    case sketch::GeomType::EllipticalArc:
+        c.kind = kernel::PlanarCurve::Kind::EllipticalArc;
+        c.cx = g.c.x;
+        c.cy = g.c.y;
+        c.ax = g.major.x;
+        c.ay = g.major.y;
+        c.r = g.r;
+        c.x0 = g.a.x;
+        c.y0 = g.a.y;
+        c.x1 = g.b.x;
+        c.y1 = g.b.y;
+        break;
     case sketch::GeomType::Point:
         break;
     }

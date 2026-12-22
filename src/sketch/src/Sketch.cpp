@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <stdexcept>
 
 namespace fission::sketch {
@@ -75,10 +76,81 @@ std::vector<Vec2> sampleSpline(const std::vector<Vec2>& points, bool closed, int
     return out;
 }
 
+double Geometry::ellipseAngle(Vec2 p) const {
+    const Vec2 m = majorEnd() - c;
+    const double big = length(m);
+    if (big <= 0.0 || r <= 0.0) {
+        return 0.0;
+    }
+    const Vec2 e = p - c;
+    const double x = (m.x * e.x + m.y * e.y) / (big * big);
+    const double y = (m.x * e.y - m.y * e.x) / (big * r);
+    const double t = std::atan2(y, x);
+    return t < 0.0 ? t + 2.0 * std::numbers::pi : t;
+}
+
+Vec2 Geometry::ellipsePoint(double angle) const {
+    const Vec2 m = majorEnd() - c;
+    const double big = length(m);
+    const Vec2 u = big > 0.0 ? m * (1.0 / big) : Vec2{1.0, 0.0};
+    const Vec2 v{-u.y, u.x};
+    return c + u * (big * std::cos(angle)) + v * (r * std::sin(angle));
+}
+
+std::vector<Vec2> samplePath(const Geometry& g, int count) {
+    constexpr double twoPi = 2.0 * std::numbers::pi;
+    switch (g.type) {
+    case GeomType::Point:
+        return {g.a};
+    case GeomType::Line:
+        return {g.a, g.b};
+    case GeomType::Circle:
+    case GeomType::Arc: {
+        const double r = g.radius();
+        const double a0 = g.type == GeomType::Circle ? 0.0 : std::atan2(g.a.y - g.c.y, g.a.x - g.c.x);
+        double sweep = twoPi;
+        if (g.type == GeomType::Arc) {
+            sweep = std::fmod(std::atan2(g.b.y - g.c.y, g.b.x - g.c.x) - a0 + 2.0 * twoPi, twoPi);
+            if (sweep <= 1e-12) {
+                sweep = twoPi;
+            }
+        }
+        const int n = std::max(2, static_cast<int>(std::ceil(count * sweep / twoPi)));
+        std::vector<Vec2> out;
+        for (int i = 0; i <= n; ++i) {
+            const double t = a0 + sweep * i / n;
+            out.push_back({g.c.x + r * std::cos(t), g.c.y + r * std::sin(t)});
+        }
+        return out;
+    }
+    case GeomType::Ellipse:
+        return sampleEllipse(g.c, g.a, g.r, count);
+    case GeomType::EllipticalArc: {
+        const double t0 = g.ellipseAngle(g.a);
+        double sweep = std::fmod(g.ellipseAngle(g.b) - t0 + twoPi, twoPi);
+        if (sweep <= 1e-12) {
+            sweep = twoPi;
+        }
+        const int n = std::max(2, static_cast<int>(std::ceil(count * sweep / twoPi)));
+        std::vector<Vec2> out;
+        for (int i = 0; i <= n; ++i) {
+            out.push_back(g.ellipsePoint(t0 + sweep * i / n));
+        }
+        out.front() = g.a;
+        out.back() = g.b;
+        return out;
+    }
+    case GeomType::Spline:
+        return sampleSpline(g.splinePoints(), g.closed, std::max(4, count / 6));
+    }
+    return {};
+}
+
 double Geometry::radius() const {
     switch (type) {
     case GeomType::Circle:
     case GeomType::Ellipse:
+    case GeomType::EllipticalArc:
         return r;
     case GeomType::Arc:
         return length(a - c);
@@ -149,6 +221,19 @@ int Sketch::addPoint(Vec2 p, bool construction) {
     Geometry g;
     g.type = GeomType::Point;
     g.a = p;
+    g.construction = construction;
+    return addGeometry(g);
+}
+
+int Sketch::addEllipticalArc(Vec2 centre, Vec2 majorEnd, double minorRadius, Vec2 start, Vec2 end,
+                             bool construction) {
+    Geometry g;
+    g.type = GeomType::EllipticalArc;
+    g.c = centre;
+    g.major = majorEnd;
+    g.r = minorRadius;
+    g.a = g.ellipsePoint(g.ellipseAngle(start));
+    g.b = g.ellipsePoint(g.ellipseAngle(end));
     g.construction = construction;
     return addGeometry(g);
 }
@@ -265,6 +350,14 @@ Vec2 Sketch::point(Ref ref) const {
         return g.c;
     case GeomType::Ellipse:
         return ref.role == Role::Start ? g.a : g.c;
+    case GeomType::EllipticalArc:
+        if (ref.role == Role::Start) {
+            return g.a;
+        }
+        if (ref.role == Role::End) {
+            return g.b;
+        }
+        return g.c;
     case GeomType::Spline:
         if (ref.role == Role::End) {
             return g.b;
@@ -306,6 +399,19 @@ void Sketch::setPoint(Ref ref, Vec2 p) {
             g.c = p;
         }
         return;
+    case GeomType::EllipticalArc:
+        if (ref.role == Role::Start) {
+            g.a = p;
+        } else if (ref.role == Role::End) {
+            g.b = p;
+        } else {
+            const Vec2 d = p - g.c;
+            g.a = g.a + d;
+            g.b = g.b + d;
+            g.major = g.major + d;
+            g.c = p;
+        }
+        return;
     case GeomType::Spline:
         if (ref.role == Role::End && !g.closed) {
             g.b = p;
@@ -333,6 +439,8 @@ std::vector<Role> Sketch::pointRoles(GeomType type) {
         return {Role::Start, Role::End};
     case GeomType::Ellipse:
         return {Role::Center, Role::Start};
+    case GeomType::EllipticalArc:
+        return {Role::Center, Role::Start, Role::End};
     }
     return {};
 }

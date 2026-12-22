@@ -24,11 +24,80 @@ double norm2pi(double a) {
 
 double angleOf(Vec2 c, Vec2 p) { return std::atan2(p.y - c.y, p.x - c.x); }
 
-double arcStart(const Geometry& g) { return angleOf(g.c, g.a); }
+// Arcs: the angle at the centre; elliptical arcs: the eccentric angle.
+double arcStart(const Geometry& g) {
+    return g.type == GeomType::EllipticalArc ? g.ellipseAngle(g.a) : angleOf(g.c, g.a);
+}
 
 double arcSweep(const Geometry& g) {
-    const double s = norm2pi(angleOf(g.c, g.b) - arcStart(g));
+    const double end = g.type == GeomType::EllipticalArc ? g.ellipseAngle(g.b) : angleOf(g.c, g.b);
+    const double s = norm2pi(end - arcStart(g));
     return s <= kParamEps ? kTwoPi : s;
+}
+
+// Signed distance-like value of p from a curve's (unbounded) carrier: zero on it.
+double implicitValue(const Geometry& g, Vec2 p) {
+    switch (g.type) {
+    case GeomType::Line: {
+        const Vec2 d = g.b - g.a;
+        const double len = length(d);
+        return len > 0.0 ? cross(d, p - g.a) / len : length(p - g.a);
+    }
+    case GeomType::Circle:
+    case GeomType::Arc:
+        return length(p - g.c) - g.radius();
+    case GeomType::Ellipse:
+    case GeomType::EllipticalArc: {
+        const Vec2 m = g.majorEnd() - g.c;
+        const double big = length(m);
+        if (big <= 0.0) {
+            return length(p - g.c);
+        }
+        const Vec2 e = p - g.c;
+        const double x = dot(m, e) / big * (g.r / big);
+        const double y = cross(m, e) / big;
+        return std::hypot(x, y) - g.r;
+    }
+    case GeomType::Point:
+    case GeomType::Spline:
+        break;
+    }
+    return 1.0;
+}
+
+// Where a full ellipse meets another curve's carrier: sign changes of the other's
+// implicit value around the ellipse, refined by bisection.
+std::vector<Vec2> ellipseIntersections(const Geometry& ellipse, const Geometry& other) {
+    constexpr int n = 720;
+    std::vector<Vec2> out;
+    auto f = [&](double t) { return implicitValue(other, ellipse.ellipsePoint(t)); };
+    double t0 = 0.0;
+    double f0 = f(t0);
+    for (int i = 1; i <= n; ++i) {
+        const double t1 = kTwoPi * i / n;
+        const double f1 = f(t1);
+        if (std::abs(f0) < kTol) {
+            out.push_back(ellipse.ellipsePoint(t0));
+        } else if ((f0 < 0.0) != (f1 < 0.0) && std::abs(f1) >= kTol) {
+            double lo = t0;
+            double hi = t1;
+            double flo = f0;
+            for (int k = 0; k < 80; ++k) {
+                const double mid = 0.5 * (lo + hi);
+                const double fm = f(mid);
+                if ((fm < 0.0) == (flo < 0.0)) {
+                    lo = mid;
+                    flo = fm;
+                } else {
+                    hi = mid;
+                }
+            }
+            out.push_back(ellipse.ellipsePoint(0.5 * (lo + hi)));
+        }
+        t0 = t1;
+        f0 = f1;
+    }
+    return out;
 }
 
 Vec2 onCircle(Vec2 c, double r, double angle) { return {c.x + r * std::cos(angle), c.y + r * std::sin(angle)}; }
@@ -49,15 +118,18 @@ bool withinBounds(const Geometry& g, Vec2 p) {
     }
     case GeomType::Circle:
         return true;
-    case GeomType::Arc: {
+    case GeomType::Arc:
+    case GeomType::EllipticalArc: {
         const double r = g.radius();
-        const double s = norm2pi(angleOf(g.c, p) - arcStart(g));
+        const double at = g.type == GeomType::Arc ? angleOf(g.c, p) : g.ellipseAngle(p);
+        const double s = norm2pi(at - arcStart(g));
         const double slack = r > 0.0 ? kTol / r : 0.0;
         return s <= arcSweep(g) + slack || s >= kTwoPi - slack;
     }
-    case GeomType::Point:
-    case GeomType::Spline: // splines and ellipses are not cut (yet)
     case GeomType::Ellipse:
+        return true;
+    case GeomType::Point:
+    case GeomType::Spline: // splines are not cut (yet)
         return false;
     }
     return false;
@@ -65,9 +137,15 @@ bool withinBounds(const Geometry& g, Vec2 p) {
 
 // Unbounded intersections (lines infinite, arcs as full circles).
 std::vector<Vec2> rawIntersections(const Geometry& a, const Geometry& b) {
-    auto uncut = [](GeomType t) { return t == GeomType::Spline || t == GeomType::Ellipse || t == GeomType::Point; };
+    auto uncut = [](GeomType t) { return t == GeomType::Spline || t == GeomType::Point; };
     if (uncut(a.type) || uncut(b.type)) {
         return {};
+    }
+    if (a.isEllipse()) {
+        return ellipseIntersections(a, b);
+    }
+    if (b.isEllipse()) {
+        return ellipseIntersections(b, a);
     }
     if (a.type == GeomType::Line && b.type == GeomType::Line) {
         const Vec2 d1 = a.b - a.a;
@@ -135,9 +213,12 @@ double paramOf(const Geometry& g, Vec2 p) {
         return norm2pi(angleOf(g.c, p));
     case GeomType::Arc:
         return norm2pi(angleOf(g.c, p) - arcStart(g));
+    case GeomType::Ellipse:
+        return g.ellipseAngle(p);
+    case GeomType::EllipticalArc:
+        return norm2pi(g.ellipseAngle(p) - arcStart(g));
     case GeomType::Point:
     case GeomType::Spline:
-    case GeomType::Ellipse:
         break;
     }
     return 0.0;
@@ -264,12 +345,12 @@ bool trim(Sketch& s, int geom, Vec2 pick) {
     }
     std::vector<Cut> cuts = cutsOf(s, geom);
 
-    if (g.type == GeomType::Circle) {
+    if (g.type == GeomType::Circle || g.type == GeomType::Ellipse) {
         if (cuts.size() < 2) {
             s.removeGeometries({geom});
             return true;
         }
-        const double p = norm2pi(angleOf(g.c, pick));
+        const double p = paramOf(g, pick);
         // The removed piece runs counter-clockwise from `lo` to `hi`; the arc keeps the rest.
         const Cut* lo = &cuts.back();
         const Cut* hi = &cuts.front();
@@ -283,15 +364,27 @@ bool trim(Sketch& s, int geom, Vec2 pick) {
         const Cut keepFrom = *hi;
         const Cut keepTo = *lo;
         Geometry& arc = s.geometry(geom);
-        arc.type = GeomType::Arc;
-        arc.a = onCircle(g.c, g.r, keepFrom.param);
-        arc.b = onCircle(g.c, g.r, keepTo.param);
+        if (g.type == GeomType::Circle) {
+            arc.type = GeomType::Arc;
+            arc.a = onCircle(g.c, g.r, keepFrom.param);
+            arc.b = onCircle(g.c, g.r, keepTo.param);
+        } else {
+            // The ellipse's Start (its major axis end) is gone: drop what held it.
+            dropConstraints(s, {geom, Role::Start}, false);
+            arc.type = GeomType::EllipticalArc;
+            arc.major = g.a;
+            arc.a = g.ellipsePoint(keepFrom.param);
+            arc.b = g.ellipsePoint(keepTo.param);
+        }
         solve(s);
         attach(s, {geom, Role::Start}, keepFrom.by, keepFrom.at);
         attach(s, {geom, Role::End}, keepTo.by, keepTo.at);
         return true;
     }
 
+    if (g.type != GeomType::Line && g.type != GeomType::Arc && g.type != GeomType::EllipticalArc) {
+        return false; // splines are not cut (yet)
+    }
     // Lines and arcs: a parameter running from the start (0) to the end (1 or the sweep).
     const double endParam = g.type == GeomType::Line ? 1.0 : arcSweep(g);
     std::erase_if(cuts, [&](const Cut& c) { return c.param <= kParamEps || c.param >= endParam - kParamEps; });
@@ -348,8 +441,10 @@ bool trim(Sketch& s, int geom, Vec2 pick) {
         k.a = {geom, Role::Edge};
         k.b = {added, Role::Edge};
         addConstraint(s, k);
-        k.type = ConstraintType::Equal;
-        addConstraint(s, k);
+        if (g.type == GeomType::Arc) {
+            k.type = ConstraintType::Equal;
+            addConstraint(s, k);
+        }
     }
     attach(s, {geom, Role::End}, lo->by, lo->at);
     attach(s, {added, Role::Start}, hi->by, hi->at);
@@ -361,7 +456,7 @@ bool extend(Sketch& s, int geom, Vec2 pick) {
         return false;
     }
     const Geometry g = s.geometry(geom);
-    if (g.external || (g.type != GeomType::Line && g.type != GeomType::Arc)) {
+    if (g.external || (g.type != GeomType::Line && g.type != GeomType::Arc && g.type != GeomType::EllipticalArc)) {
         return false;
     }
     const bool atEnd = length(pick - g.b) < length(pick - g.a);
@@ -396,19 +491,23 @@ bool extend(Sketch& s, int geom, Vec2 pick) {
             }
         }
     } else {
+        // The whole circle or ellipse the arc is part of.
         Geometry circle;
-        circle.type = GeomType::Circle;
+        circle.type = g.type == GeomType::Arc ? GeomType::Circle : GeomType::Ellipse;
         circle.c = g.c;
         circle.r = g.radius();
+        circle.a = g.major;
+        const bool elliptical = g.type == GeomType::EllipticalArc;
+        auto angle = [&](Vec2 p) { return elliptical ? g.ellipseAngle(p) : angleOf(g.c, p); };
         const double gap = kTwoPi - arcSweep(g); // the missing part of the circle
         const double a0 = arcStart(g);
-        const double a1 = angleOf(g.c, g.b);
+        const double a1 = angle(g.b);
         for (int h = 0; h < s.geometryCount(); ++h) {
             if (h == geom) {
                 continue;
             }
             for (Vec2 p : intersections(circle, s.geometry(h))) {
-                const double t = angleOf(g.c, p);
+                const double t = angle(p);
                 const double d = atEnd ? norm2pi(t - a1) : norm2pi(a0 - t);
                 if (d > kParamEps && d < gap - kParamEps && d < bestDist) {
                     bestDist = d;

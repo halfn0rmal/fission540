@@ -463,6 +463,15 @@ int main(int argc, char* argv[]) {
     click(at(-115, 20));
     click(at(-105, 20));
     click(at(-110, 25));
+    // Cut the ellipse with a line and trim it back to a D: an elliptical arc and a chord.
+    trigger("Line");
+    click(at(-104, -19));
+    click(at(-104, -1));
+    trigger("Line");
+    trigger("Trim");
+    click(at(-98.3, -10.5));
+    click(at(-104, -18));
+    click(at(-104, -2));
     trigger("Line"); // leave the arc tools
     window->viewport()->fitAll();
     screenshot("7b-sketch-tools");
@@ -499,13 +508,14 @@ int main(int argc, char* argv[]) {
         int ellipses = 0;
         int fives = 0;
         for (const auto& g : tools.sketch().geometries()) {
-            ellipses += g.type == sketch::GeomType::Ellipse && near(g.r, 5.0, 0.05) &&
-                                near(sketch::length(g.a - g.c), 12.0, 0.05)
+            ellipses += g.type == sketch::GeomType::EllipticalArc && near(g.r, 5.0, 0.05) &&
+                                near(sketch::length(g.major - g.c), 12.0, 0.05) && near(g.a.x, -104.0, 0.05) &&
+                                near(g.b.x, -104.0, 0.05)
                             ? 1
                             : 0;
             fives += g.type == sketch::GeomType::Circle && near(g.r, 5.0, 0.05) ? 1 : 0;
         }
-        std::printf("ellipses %d (1), 3-point circles of radius 5: %d (1)\n", ellipses, fives);
+        std::printf("trimmed ellipses %d (1), 3-point circles of radius 5: %d (1)\n", ellipses, fives);
         ok = ok && ellipses == 1 && fives == 1;
         std::printf("sketch tools: %zu profiles (expected 8), fillet arcs %d (1), slot arcs %d (2), closed splines %d "
                     "(1), offset constraints %d (4)\n",

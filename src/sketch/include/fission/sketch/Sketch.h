@@ -21,6 +21,10 @@ double length(Vec2 v);
 // Points around an ellipse (centre c, major axis end a, minor radius r), counter-clockwise
 // from `a`, closed (the last point repeats the first).
 std::vector<Vec2> sampleEllipse(Vec2 c, Vec2 a, double r, int count = 96);
+// Points along a geometry, for drawing and picking: a line's two ends, an arc or ellipse
+// sampled finely, a spline through its points.
+struct Geometry;
+std::vector<Vec2> samplePath(const Geometry& g, int count = 96);
 std::vector<Vec2> sampleSpline(const std::vector<Vec2>& points, bool closed, int perSpan = 16);
 
 enum class GeomType {
@@ -30,6 +34,7 @@ enum class GeomType {
     Arc,
     Spline,
     Ellipse,
+    EllipticalArc,
 };
 
 // Which part of a geometry a constraint refers to: the curve itself, or one of its points.
@@ -50,10 +55,14 @@ struct Geometry {
     // fit points stay where they are put, as Fusion's do until constrained.
     // Ellipse: centre c, a the end of its major axis (Start), r the minor radius; the
     // minor axis is perpendicular to the major one.
+    // EllipticalArc: part of an ellipse (centre c, major axis ending at `major`, minor
+    // radius r), counter-clockwise from a (Start) to b (End); the solver keeps both ends
+    // on the ellipse. Trimming an ellipse makes one.
     Vec2 a;
     Vec2 b;
     Vec2 c;
     double r = 0.0;
+    Vec2 major;
     std::vector<Vec2> fit;
     bool closed = false;
     // Construction geometry is drawn dashed and never forms profiles.
@@ -62,7 +71,14 @@ struct Geometry {
     // moves it. Projected curves still bound profiles unless marked construction.
     bool external = false;
 
-    [[nodiscard]] double radius() const; // Circle: r; Arc: |a - c|; Ellipse: minor radius
+    [[nodiscard]] double radius() const; // Circle: r; Arc: |a - c|; ellipses: minor radius
+    [[nodiscard]] bool isEllipse() const { return type == GeomType::Ellipse || type == GeomType::EllipticalArc; }
+    // Ellipses: the end of the major axis (a for a whole ellipse, `major` for an arc).
+    [[nodiscard]] Vec2 majorEnd() const { return type == GeomType::Ellipse ? a : major; }
+    // Ellipses: the eccentric angle of p (projected onto the ellipse), counter-clockwise
+    // from the major axis end, in [0, 2 pi); and the point at an eccentric angle.
+    [[nodiscard]] double ellipseAngle(Vec2 p) const;
+    [[nodiscard]] Vec2 ellipsePoint(double angle) const;
     // Spline: every point it passes through, in order (a, fit..., then b if open).
     [[nodiscard]] std::vector<Vec2> splinePoints() const;
 };
@@ -149,6 +165,9 @@ public:
     int addSpline(const std::vector<Vec2>& points, bool closed = false, bool construction = false);
     // An ellipse around `centre`, its major axis ending at `majorEnd`.
     int addEllipse(Vec2 centre, Vec2 majorEnd, double minorRadius, bool construction = false);
+    // Part of that ellipse, counter-clockwise from `start` to `end` (both moved onto it).
+    int addEllipticalArc(Vec2 centre, Vec2 majorEnd, double minorRadius, Vec2 start, Vec2 end,
+                         bool construction = false);
     int addGeometry(const Geometry& geometry);
 
     // Appends without checking; see solver.h for checked addition.

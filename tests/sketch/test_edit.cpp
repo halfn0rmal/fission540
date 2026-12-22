@@ -111,3 +111,68 @@ TEST_CASE("Extend a line and an arc to the next curve", "[sketch][edit]") {
     CHECK_THAT(t.geometry(arc).b.x, WithinAbs(-10.0, 1e-7));
     CHECK_THAT(t.geometry(arc).b.y, WithinAbs(0.0, 1e-7));
 }
+
+TEST_CASE("Trim an ellipse into an elliptical arc; extend it back to a line", "[sketch][edit]") {
+    Sketch s;
+    const int e = s.addEllipse({0, 0}, {10, 0}, 5);
+    const int v = s.addLine({0, -10}, {0, 10});
+    // A tilted line meets the ellipse where its implicit equation says.
+    Geometry tilted;
+    tilted.type = GeomType::Line;
+    tilted.a = {-20, -7};
+    tilted.b = {20, 9};
+    for (Vec2 p : intersections(s.geometry(e), tilted)) {
+        CHECK_THAT(p.x * p.x / 100.0 + p.y * p.y / 25.0, WithinAbs(1.0, 1e-9));
+    }
+    CHECK(intersections(s.geometry(e), tilted).size() == 2);
+    REQUIRE(addConstraint(s, make(ConstraintType::Radius, {e, Role::Edge}, 5.0)) == AddStatus::Added);
+
+    REQUIRE(trim(s, e, {9, 1})); // remove the right half
+    const Geometry& g = s.geometry(e);
+    REQUIRE(g.type == GeomType::EllipticalArc);
+    CHECK_THAT(g.major.x, WithinAbs(10.0, 1e-7));
+    CHECK_THAT(g.r, WithinAbs(5.0, 1e-7));
+    CHECK_THAT(g.a.x, WithinAbs(0.0, 1e-7)); // counter-clockwise from the top...
+    CHECK_THAT(g.a.y, WithinAbs(5.0, 1e-7));
+    CHECK_THAT(g.b.y, WithinAbs(-5.0, 1e-7)); // ...round the left to the bottom
+    CHECK(countType(s, ConstraintType::Radius) == 1);
+    CHECK(countType(s, ConstraintType::PointOnObject) == 2);
+    for (const Constraint& k : s.constraints()) {
+        CHECK(isValid(s, k));
+    }
+    // The solver keeps both ends on the ellipse when the major axis is dragged out.
+    Constraint pull;
+    pull.type = ConstraintType::Distance;
+    pull.a = {e, Role::Center};
+    pull.b = {e, Role::Start};
+    pull.value = 6.0;
+    REQUIRE(solve(s, {pull}).converged);
+    const Geometry& moved = s.geometry(e);
+    for (Vec2 p : {moved.a, moved.b}) {
+        CHECK_THAT(moved.ellipseAngle(p), WithinAbs(moved.ellipseAngle(moved.ellipsePoint(moved.ellipseAngle(p))), 1e-9));
+        const Vec2 back = moved.ellipsePoint(moved.ellipseAngle(p));
+        CHECK_THAT(length(back - p), WithinAbs(0.0, 1e-6));
+    }
+
+    // Trim the middle of the arc, then extend the lower piece back across to the line.
+    Sketch t;
+    const int arc = t.addEllipticalArc({0, 0}, {10, 0}, 5, {0, 5}, {0, -5}); // the left half
+    t.addLine({-12, -1}, {12, -1});
+    t.addLine({-12, 1}, {12, 1});
+    REQUIRE(trim(t, arc, {-10, 0}));
+    REQUIRE(t.geometryCount() == 5);
+    const Geometry& upper = t.geometry(arc);
+    const Geometry& lower = t.geometry(4);
+    CHECK(upper.type == GeomType::EllipticalArc);
+    CHECK(lower.type == GeomType::EllipticalArc);
+    CHECK_THAT(upper.b.y, WithinAbs(1.0, 1e-7));
+    CHECK_THAT(lower.a.y, WithinAbs(-1.0, 1e-7));
+    CHECK(countType(t, ConstraintType::Concentric) == 1);
+    t.removeGeometries({2, 3});
+    t.addLine({5, -10}, {5, 10});
+    const int lowerArc = t.geometryCount() - 2;
+    REQUIRE(extend(t, lowerArc, {0.1, -5}));
+    CHECK_THAT(t.geometry(lowerArc).b.x, WithinAbs(5.0, 1e-7));
+    CHECK(t.geometry(lowerArc).b.y < -4.0);
+    (void)v;
+}

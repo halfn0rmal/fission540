@@ -114,9 +114,11 @@ TopoDS_Edge edgeFor(const Plane& plane, const PlanarCurve& c) {
         }
         return BRepBuilderAPI_MakeEdge(interpolate.Curve()).Edge();
     }
-    case PlanarCurve::Kind::Ellipse: {
-        const double du = c.x0 - c.cx;
-        const double dv = c.y0 - c.cy;
+    case PlanarCurve::Kind::Ellipse:
+    case PlanarCurve::Kind::EllipticalArc: {
+        const bool whole = c.kind == PlanarCurve::Kind::Ellipse;
+        const double du = (whole ? c.x0 : c.ax) - c.cx;
+        const double dv = (whole ? c.y0 : c.ay) - c.cy;
         double major = std::hypot(du, dv);
         double minor = c.r;
         if (major < kTolerance || minor < kTolerance) {
@@ -135,10 +137,19 @@ TopoDS_Edge edgeFor(const Plane& plane, const PlanarCurve& c) {
         const Point3 along = plane.toWorld(ux, uy);
         const gp_Dir xDir(along.x - o.x, along.y - o.y, along.z - o.z);
         const gp_Ax2 axis(toPnt(plane.toWorld(c.cx, c.cy)), toDir(plane.normal), xDir);
-        if (std::abs(major - minor) < kTolerance) {
-            return BRepBuilderAPI_MakeEdge(gp_Circ(axis, major)).Edge();
+        if (whole) {
+            if (std::abs(major - minor) < kTolerance) {
+                return BRepBuilderAPI_MakeEdge(gp_Circ(axis, major)).Edge();
+            }
+            return BRepBuilderAPI_MakeEdge(gp_Elips(axis, major, minor)).Edge();
         }
-        return BRepBuilderAPI_MakeEdge(gp_Elips(axis, major, minor)).Edge();
+        // Counter-clockwise in the sketch is increasing parameter about the plane normal.
+        const gp_Pnt p0 = toPnt(plane.toWorld(c.x0, c.y0));
+        const gp_Pnt p1 = toPnt(plane.toWorld(c.x1, c.y1));
+        if (std::abs(major - minor) < kTolerance) {
+            return BRepBuilderAPI_MakeEdge(gp_Circ(axis, major), p0, p1).Edge();
+        }
+        return BRepBuilderAPI_MakeEdge(gp_Elips(axis, major, minor), p0, p1).Edge();
     }
     }
     return {};
@@ -447,13 +458,68 @@ Projection projectOntoPlane(const Plane& plane, const Shape& shape) {
                 c.x1 = x1;
                 c.y1 = y1;
                 out.curves.push_back(c);
+            } else if (curve.GetType() == GeomAbs_Ellipse ||
+                       (curve.GetType() == GeomAbs_Circle &&
+                        std::abs(std::abs(curve.Circle().Axis().Direction().Dot(ax.Direction())) - 1.0) > 1e-9)) {
+                // A tilted circle or any ellipse: its image is an ellipse, with the images of
+                // its axes as conjugate diameters u and v (the point at t is u cos t + v sin t).
+                gp_Ax2 position;
+                double r1 = 0.0;
+                double r2 = 0.0;
+                if (curve.GetType() == GeomAbs_Circle) {
+                    position = curve.Circle().Position();
+                    r1 = r2 = curve.Circle().Radius();
+                } else {
+                    position = curve.Ellipse().Position();
+                    r1 = curve.Ellipse().MajorRadius();
+                    r2 = curve.Ellipse().MinorRadius();
+                }
+                const gp_Pnt centre = position.Location();
+                const auto [cx, cy] = uv(centre);
+                const auto [ux1, uy1] = uv(centre.Translated(gp_Vec(position.XDirection()) * r1));
+                const auto [vx1, vy1] = uv(centre.Translated(gp_Vec(position.YDirection()) * r2));
+                const double ux = ux1 - cx;
+                const double uy = uy1 - cy;
+                const double vx = vx1 - cx;
+                const double vy = vy1 - cy;
+                const double turn = ux * vy - uy * vx; // positive: counter-clockwise in the sketch
+                if (std::abs(turn) < 1e-9 * std::max(r1 * r2, 1e-12)) {
+                    ++out.skipped; // seen edge-on
+                    continue;
+                }
+                // The principal axes: where |u cos t + v sin t| is largest, and a quarter on.
+                const double t0 = 0.5 * std::atan2(2.0 * (ux * vx + uy * vy), (ux * ux + uy * uy) - (vx * vx + vy * vy));
+                const double mx = ux * std::cos(t0) + vx * std::sin(t0);
+                const double my = uy * std::cos(t0) + vy * std::sin(t0);
+                const double nx = -ux * std::sin(t0) + vx * std::cos(t0);
+                const double ny = -uy * std::sin(t0) + vy * std::cos(t0);
+                PlanarCurve c;
+                c.cx = cx;
+                c.cy = cy;
+                c.r = std::hypot(nx, ny);
+                if (std::abs(last - first - 2.0 * std::numbers::pi) < 1e-9) {
+                    c.kind = PlanarCurve::Kind::Ellipse;
+                    c.x0 = cx + mx;
+                    c.y0 = cy + my;
+                } else {
+                    auto [x0, y0] = uv(curve.Value(first));
+                    auto [x1, y1] = uv(curve.Value(last));
+                    if (turn < 0.0) {
+                        std::swap(x0, x1);
+                        std::swap(y0, y1);
+                    }
+                    c.kind = PlanarCurve::Kind::EllipticalArc;
+                    c.ax = cx + mx;
+                    c.ay = cy + my;
+                    c.x0 = x0;
+                    c.y0 = y0;
+                    c.x1 = x1;
+                    c.y1 = y1;
+                }
+                out.curves.push_back(c);
             } else if (curve.GetType() == GeomAbs_Circle) {
                 const gp_Circ circ = curve.Circle();
                 const double along = circ.Axis().Direction().Dot(ax.Direction());
-                if (std::abs(std::abs(along) - 1.0) > 1e-9) {
-                    ++out.skipped; // would project to an ellipse
-                    continue;
-                }
                 PlanarCurve c;
                 const auto [cx, cy] = uv(circ.Location());
                 c.cx = cx;
@@ -526,20 +592,36 @@ double distanceTo(const PlanarCurve& c, double u, double v) {
         }
         return best;
     }
-    case PlanarCurve::Kind::Ellipse: {
-        const double du = c.x0 - c.cx;
-        const double dv = c.y0 - c.cy;
+    case PlanarCurve::Kind::Ellipse:
+    case PlanarCurve::Kind::EllipticalArc: {
+        const bool whole = c.kind == PlanarCurve::Kind::Ellipse;
+        const double du = (whole ? c.x0 : c.ax) - c.cx;
+        const double dv = (whole ? c.y0 : c.ay) - c.cy;
         const double major = std::hypot(du, dv);
+        const double nx = major > 0.0 ? -dv / major * c.r : 0.0; // the minor axis
+        const double ny = major > 0.0 ? du / major * c.r : 0.0;
+        constexpr double twoPi = 2.0 * std::numbers::pi;
+        // Eccentric angles of the ends (an arc's), from the major axis end.
+        auto angle = [&](double x, double y) {
+            const double ex = x - c.cx;
+            const double ey = y - c.cy;
+            const double t = std::atan2((ex * nx + ey * ny) / std::max(c.r * c.r, 1e-300),
+                                        (ex * du + ey * dv) / std::max(major * major, 1e-300));
+            return t < 0.0 ? t + twoPi : t;
+        };
+        const double t0 = whole ? 0.0 : angle(c.x0, c.y0);
+        double sweep = whole ? twoPi : std::fmod(angle(c.x1, c.y1) - t0 + twoPi, twoPi);
+        if (sweep <= 1e-12) {
+            sweep = twoPi;
+        }
         double best = 1e300;
         constexpr int n = 96;
-        double px = c.x0;
-        double py = c.y0;
+        double px = c.cx + du * std::cos(t0) + nx * std::sin(t0);
+        double py = c.cy + dv * std::cos(t0) + ny * std::sin(t0);
         for (int i = 1; i <= n; ++i) {
-            const double t = 2.0 * std::numbers::pi * i / n;
-            const double ct = std::cos(t);
-            const double st = std::sin(t);
-            const double x = c.cx + du * ct - (major > 0.0 ? dv / major : 0.0) * c.r * st;
-            const double y = c.cy + dv * ct + (major > 0.0 ? du / major : 0.0) * c.r * st;
+            const double t = t0 + sweep * i / n;
+            const double x = c.cx + du * std::cos(t) + nx * std::sin(t);
+            const double y = c.cy + dv * std::cos(t) + ny * std::sin(t);
             PlanarCurve seg;
             seg.x0 = px;
             seg.y0 = py;

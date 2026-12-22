@@ -173,3 +173,50 @@ TEST_CASE("An ellipse is a profile, whichever axis is longer", "[kernel][planar]
     CHECK_THAT(profiles[0].area, WithinRel(std::numbers::pi * 20.0 * 8.0, 1e-6));
     CHECK(findProfile(Plane::xy(), profiles, 10.0, 5.0 + 19.0) == 0);
 }
+
+TEST_CASE("Tilted circles and arcs project to ellipses and elliptical arcs", "[kernel][planar]") {
+    // A plane tipped 60 degrees about the x axis: its circles look half as tall from above.
+    const double t = std::numbers::pi / 3.0;
+    Plane tilted;
+    tilted.normal = {0.0, std::sin(t), std::cos(t)};
+    tilted.xDir = {1.0, 0.0, 0.0};
+    PlanarCurve circle;
+    circle.kind = PlanarCurve::Kind::Circle;
+    circle.r = 10.0;
+    const Projection whole = projectOntoPlane(Plane::xy(), makeEdge(tilted, circle));
+    REQUIRE(whole.curves.size() == 1);
+    const PlanarCurve& e = whole.curves[0];
+    REQUIRE(e.kind == PlanarCurve::Kind::Ellipse);
+    CHECK_THAT(std::hypot(e.x0 - e.cx, e.y0 - e.cy), WithinRel(10.0, 1e-9));
+    CHECK_THAT(e.r, WithinRel(5.0, 1e-9));
+    auto profiles = buildProfiles(Plane::xy(), whole.curves);
+    REQUIRE(profiles.size() == 1);
+    CHECK_THAT(profiles[0].area, WithinRel(std::numbers::pi * 50.0, 1e-6));
+
+    PlanarCurve arc = circle;
+    arc.kind = PlanarCurve::Kind::Arc;
+    arc.x0 = 10.0;
+    arc.x1 = -10.0; // the upper half, counter-clockwise
+    const Projection half = projectOntoPlane(Plane::xy(), makeEdge(tilted, arc));
+    REQUIRE(half.curves.size() == 1);
+    REQUIRE(half.curves[0].kind == PlanarCurve::Kind::EllipticalArc);
+    PlanarCurve chord;
+    chord.x0 = -10.0;
+    chord.x1 = 10.0;
+    profiles = buildProfiles(Plane::xy(), {half.curves[0], chord});
+    REQUIRE(profiles.size() == 1);
+    CHECK_THAT(profiles[0].area, WithinRel(std::numbers::pi * 25.0, 1e-6));
+    CHECK(findProfile(Plane::xy(), profiles, 0.0, 4.0) == 0);
+
+    // Seen from below the same arc runs the other way round, so it still bounds the region.
+    Plane below = Plane::xy();
+    below.normal = {0.0, 0.0, -1.0};
+    const Projection flipped = projectOntoPlane(below, makeEdge(tilted, arc));
+    REQUIRE(flipped.curves.size() == 1);
+    PlanarCurve chord2;
+    chord2.x0 = -10.0;
+    chord2.x1 = 10.0;
+    profiles = buildProfiles(below, {flipped.curves[0], chord2});
+    REQUIRE(profiles.size() == 1);
+    CHECK(findProfile(below, profiles, 0.0, -4.0) == 0); // world +y is -v from below
+}

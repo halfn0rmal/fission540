@@ -134,9 +134,10 @@ Vec2 nearestOnEdge(const sketch::Geometry& g, Vec2 p) {
         return sketch::length(p - g.a) < sketch::length(p - g.b) ? g.a : g.b;
     }
     case GeomType::Spline:
-    case GeomType::Ellipse: {
-        const auto pts = g.type == GeomType::Ellipse ? sketch::sampleEllipse(g.c, g.a, g.r, 360)
-                                                     : sketch::sampleSpline(g.splinePoints(), g.closed);
+    case GeomType::Ellipse:
+    case GeomType::EllipticalArc: {
+        const auto pts = g.type == GeomType::Spline ? sketch::sampleSpline(g.splinePoints(), g.closed)
+                                                    : sketch::samplePath(g, 360);
         Vec2 best = g.a;
         double bestDist = 1e300;
         for (std::size_t i = 0; i + 1 < pts.size(); ++i) {
@@ -687,6 +688,9 @@ void SketchEditor::projectClick(Vec2 p) {
             return close(a.a, b.a) && close(a.b, b.b) && a.fit.size() == b.fit.size();
         case GeomType::Ellipse:
             return close(a.c, b.c) && close(a.a, b.a) && std::abs(a.r - b.r) < tol;
+        case GeomType::EllipticalArc:
+            return close(a.c, b.c) && close(a.major, b.major) && close(a.a, b.a) && close(a.b, b.b) &&
+                   std::abs(a.r - b.r) < tol;
         case GeomType::Point:
             return close(a.a, b.a);
         }
@@ -731,6 +735,14 @@ void SketchEditor::projectClick(Vec2 p) {
             g.c = {c.cx, c.cy};
             g.a = {c.x0, c.y0};
             g.r = c.r;
+            break;
+        case kernel::PlanarCurve::Kind::EllipticalArc:
+            g.type = GeomType::EllipticalArc;
+            g.c = {c.cx, c.cy};
+            g.major = {c.ax, c.ay};
+            g.r = c.r;
+            g.a = {c.x0, c.y0};
+            g.b = {c.x1, c.y1};
             break;
         }
         g.external = true;
@@ -918,7 +930,7 @@ void SketchEditor::dragTo(Vec2 p) {
         c.a = item.ref;
         c.value = sketch::length(p - g.c);
         targets.push_back(c);
-    } else if (g.type == GeomType::Arc) {
+    } else if (g.type == GeomType::Arc || g.type == GeomType::EllipticalArc) {
         const Vec2 delta = p - m_dragStart;
         pull({item.ref.geom, Role::Center}, g.c + delta);
         pull({item.ref.geom, Role::Start}, g.a + delta);
@@ -1916,6 +1928,7 @@ std::optional<Constraint> SketchEditor::dimensionFor(Vec2 cursor) const {
             break;
         case GeomType::Arc:
         case GeomType::Ellipse:
+        case GeomType::EllipticalArc:
             c.type = ConstraintType::Radius;
             break;
         default:
@@ -1927,7 +1940,8 @@ std::optional<Constraint> SketchEditor::dimensionFor(Vec2 cursor) const {
         auto asRef = [this](const Item& item) {
             const GeomType t = m_sketch.geometry(item.ref.geom).type;
             if (item.kind == Item::Kind::Edge &&
-                (t == GeomType::Circle || t == GeomType::Arc || t == GeomType::Ellipse)) {
+                (t == GeomType::Circle || t == GeomType::Arc || t == GeomType::Ellipse ||
+                 t == GeomType::EllipticalArc)) {
                 return Ref{item.ref.geom, Role::Center};
             }
             return item.ref;

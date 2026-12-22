@@ -12,9 +12,10 @@ namespace {
 
 // ---------------------------------------------------------------------------
 // Forward-mode automatic differentiation over the parameters of at most three
-// geometries (six parameters each), which is all one constraint can touch.
+// geometries (up to nine parameters each), which is all one constraint can touch.
 
-constexpr int kMaxLocal = 18;
+constexpr int kMaxParams = 9;
+constexpr int kMaxLocal = 3 * kMaxParams;
 
 struct Dual {
     double v = 0.0;
@@ -97,6 +98,7 @@ template <class T> struct Local {
     P<T> b{};
     P<T> c{};
     T r{};
+    P<T> m{}; // ellipses: the end of the major axis
 };
 
 template <class T> P<T> pointOf(const Local<T>& g, Role role) {
@@ -113,6 +115,8 @@ template <class T> P<T> pointOf(const Local<T>& g, Role role) {
         return role == Role::End ? g.b : g.a;
     case GeomType::Ellipse:
         return role == Role::Start ? g.a : g.c;
+    case GeomType::EllipticalArc:
+        return role == Role::Start ? g.a : (role == Role::End ? g.b : g.c);
     }
     return g.a;
 }
@@ -131,25 +135,29 @@ int parameterCount(GeomType type) {
         return 4; // its ends; the fit points are not solved for
     case GeomType::Ellipse:
         return 5;
+    case GeomType::EllipticalArc:
+        return 9;
     }
     return 0;
 }
 
 // Pointers to a geometry's parameters, in a fixed order per type.
-std::array<double*, 6> parameterPointers(Geometry& g) {
+std::array<double*, kMaxParams> parameterPointers(Geometry& g) {
     switch (g.type) {
     case GeomType::Point:
-        return {&g.a.x, &g.a.y, nullptr, nullptr, nullptr, nullptr};
+        return {&g.a.x, &g.a.y};
     case GeomType::Line:
-        return {&g.a.x, &g.a.y, &g.b.x, &g.b.y, nullptr, nullptr};
+        return {&g.a.x, &g.a.y, &g.b.x, &g.b.y};
     case GeomType::Circle:
-        return {&g.c.x, &g.c.y, &g.r, nullptr, nullptr, nullptr};
+        return {&g.c.x, &g.c.y, &g.r};
     case GeomType::Arc:
         return {&g.c.x, &g.c.y, &g.a.x, &g.a.y, &g.b.x, &g.b.y};
     case GeomType::Spline:
-        return {&g.a.x, &g.a.y, &g.b.x, &g.b.y, nullptr, nullptr};
+        return {&g.a.x, &g.a.y, &g.b.x, &g.b.y};
     case GeomType::Ellipse:
-        return {&g.c.x, &g.c.y, &g.a.x, &g.a.y, &g.r, nullptr};
+        return {&g.c.x, &g.c.y, &g.a.x, &g.a.y, &g.r};
+    case GeomType::EllipticalArc:
+        return {&g.c.x, &g.c.y, &g.major.x, &g.major.y, &g.r, &g.a.x, &g.a.y, &g.b.x, &g.b.y};
     }
     return {};
 }
@@ -179,7 +187,15 @@ template <class T> Local<T> fromParams(GeomType type, const T* p) {
     case GeomType::Ellipse:
         g.c = {p[0], p[1]};
         g.a = {p[2], p[3]};
+        g.m = g.a;
         g.r = p[4];
+        break;
+    case GeomType::EllipticalArc:
+        g.c = {p[0], p[1]};
+        g.m = {p[2], p[3]};
+        g.r = p[4];
+        g.a = {p[5], p[6]};
+        g.b = {p[7], p[8]};
         break;
     }
     return g;
@@ -191,6 +207,18 @@ double wrapAngle(double a) {
 }
 
 bool isCurve(GeomType t) { return t == GeomType::Circle || t == GeomType::Arc; }
+bool isEllipseType(GeomType t) { return t == GeomType::Ellipse || t == GeomType::EllipticalArc; }
+
+// How far p is off an ellipse, measured in its axes squashed along the major axis onto a
+// circle of the minor radius.
+template <class T> T ellipseResidual(const Local<T>& e, const P<T>& p) {
+    const P<T> major = e.m - e.c;
+    const T big = len(major);
+    const P<T> d = p - e.c;
+    const T x = dot(major, d) / big * (e.r / big);
+    const T y = cross(major, d) / big;
+    return sqrt(x * x + y * y + T(1e-24)) - e.r;
+}
 
 // Residuals of one constraint. Returns how many (1 or 2). A, B, C may be null when the
 // constraint has no such reference.
@@ -212,15 +240,8 @@ int residuals(const Constraint& k, const Local<T>* A, const Local<T>* B, const L
         if (B->type == GeomType::Line) {
             const P<T> d = B->b - B->a;
             out[0] = cross(d, p - B->a) / len(d);
-        } else if (B->type == GeomType::Ellipse) {
-            // In the ellipse's axes, squashed along the major axis onto a circle of the
-            // minor radius.
-            const P<T> major = B->a - B->c;
-            const T big = len(major);
-            const P<T> e = p - B->c;
-            const T x = dot(major, e) / big * (B->r / big);
-            const T y = cross(major, e) / big;
-            out[0] = sqrt(x * x + y * y + T(1e-24)) - B->r;
+        } else if (isEllipseType(B->type)) {
+            out[0] = ellipseResidual(*B, p);
         } else {
             out[0] = len(p - B->c) - B->r;
         }
@@ -507,8 +528,11 @@ public:
             if (geoms[i].type == GeomType::Arc && !geoms[i].external) {
                 m_arcs.push_back(static_cast<int>(i));
             }
+            if (geoms[i].type == GeomType::EllipticalArc && !geoms[i].external) {
+                m_ellipticalArcs.push_back(static_cast<int>(i));
+            }
         }
-        m_rows = static_cast<int>(m_arcs.size());
+        m_rows = static_cast<int>(m_arcs.size() + 2 * m_ellipticalArcs.size());
         for (const Constraint* c : m_equations) {
             m_rows += rowCount(*c);
         }
@@ -549,6 +573,12 @@ public:
             const int slot = s.add(*this, arc);
             const Dual r = arcResidual(s.locals[static_cast<std::size_t>(slot)]);
             store(row++, r, s, f, jacobian);
+        }
+        for (int arc : m_ellipticalArcs) {
+            Slots s;
+            const auto& g = s.locals[static_cast<std::size_t>(s.add(*this, arc))];
+            store(row++, ellipseResidual(g, g.a), s, f, jacobian);
+            store(row++, ellipseResidual(g, g.b), s, f, jacobian);
         }
         for (const Constraint* c : m_equations) {
             Slots s;
@@ -594,7 +624,7 @@ private:
             const auto ptrs = parameterPointers(geo);
             const int count = parameterCount(geo.type);
             const int off = sys.m_offset[static_cast<std::size_t>(g)];
-            std::array<Dual, 6> p{};
+            std::array<Dual, kMaxParams> p{};
             for (int k = 0; k < count; ++k) {
                 p[static_cast<std::size_t>(k)] = Dual(*ptrs[static_cast<std::size_t>(k)]);
                 if (off >= 0) {
@@ -648,6 +678,7 @@ private:
     std::vector<const Constraint*> m_equations;
     std::vector<Constraint> m_extra;
     std::vector<int> m_arcs;
+    std::vector<int> m_ellipticalArcs;
     int m_rows = 0;
 };
 
@@ -802,8 +833,7 @@ bool isEdge(const Sketch& s, Ref r, bool lines, bool curves) {
 }
 
 bool isEllipseEdge(const Sketch& s, Ref r) {
-    return r.valid() && r.geom < s.geometryCount() && r.role == Role::Edge &&
-           s.geometry(r.geom).type == GeomType::Ellipse;
+    return r.valid() && r.geom < s.geometryCount() && r.role == Role::Edge && s.geometry(r.geom).isEllipse();
 }
 
 } // namespace
