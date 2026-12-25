@@ -1,5 +1,5 @@
 #include "fission/core/Document.h"
-#include "fission/features/BoxFeature.h"
+#include "fission/features/PrimitiveFeature.h"
 #include "fission/features/DressUpFeature.h"
 #include "fission/features/RevolveFeature.h"
 #include "fission/features/SketchFeature.h"
@@ -27,11 +27,11 @@ constexpr double pi = std::numbers::pi;
 // A 20 x 10 x 5 box at the origin with one dress-up feature after it.
 double boxWith(const DressUpFeature::Params& params) {
     core::Document doc;
-    features::BoxFeature::Params box;
+    features::PrimitiveFeature::Params box;
     box.dx = 20;
     box.dy = 10;
     box.dz = 5;
-    doc.timeline().insert(std::make_unique<features::BoxFeature>("b", "Box1", box));
+    doc.timeline().insert(std::make_unique<features::PrimitiveFeature>("b", "Box1", box));
     doc.timeline().insert(std::make_unique<DressUpFeature>("d", "D1", params));
     doc.recompute();
     REQUIRE(doc.timeline().at(1).state() == core::FeatureState::Ok);
@@ -59,7 +59,7 @@ TEST_CASE("Shell hollows the body through the removed face", "[modify]") {
 
 TEST_CASE("A missing edge reference is an error, not a crash", "[modify]") {
     core::Document doc;
-    doc.timeline().insert(std::make_unique<features::BoxFeature>("b", "Box1", features::BoxFeature::Params{}));
+    doc.timeline().insert(std::make_unique<features::PrimitiveFeature>("b", "Box1", features::PrimitiveFeature::Params{}));
     doc.timeline().insert(
         std::make_unique<DressUpFeature>("d", "D1", DressUpFeature::Params{DressUpFeature::Kind::Fillet, {{500, 500, 500}}, 1.0}));
     doc.recompute();
@@ -120,11 +120,11 @@ namespace {
 
 // A 40 x 40 x 10 block, then a sketch on its top face.
 void block(core::Document& doc) {
-    features::BoxFeature::Params box;
+    features::PrimitiveFeature::Params box;
     box.dx = 40;
     box.dy = 40;
     box.dz = 10;
-    doc.timeline().insert(std::make_unique<features::BoxFeature>("b", "Box1", box));
+    doc.timeline().insert(std::make_unique<features::PrimitiveFeature>("b", "Box1", box));
 }
 
 features::SketchFeature& topSketch(core::Document& doc, const std::string& id) {
@@ -320,12 +320,12 @@ TEST_CASE("Thin extrude: walls inside, outside or centred on the profile", "[mod
 
 TEST_CASE("Extrude To Object and All", "[modify][extrude]") {
     core::Document doc;
-    features::BoxFeature::Params box;
+    features::PrimitiveFeature::Params box;
     box.dx = 40;
     box.dy = 40;
     box.dz = 30;
     box.origin = {-10, -10, 0};
-    doc.timeline().insert(std::make_unique<features::BoxFeature>("b", "Box1", box));
+    doc.timeline().insert(std::make_unique<features::PrimitiveFeature>("b", "Box1", box));
     sketch::Sketch s;
     s.addCircle({10, 5}, 2.0);
     auto sk = std::make_unique<features::SketchFeature>("s", "Sketch1", kernel::Plane::xy(), "XY");
@@ -360,11 +360,11 @@ TEST_CASE("Extrude To Object and All", "[modify][extrude]") {
 
 TEST_CASE("Hole at chosen points only", "[modify][hole]") {
     core::Document doc;
-    features::BoxFeature::Params box;
+    features::PrimitiveFeature::Params box;
     box.dx = 40;
     box.dy = 20;
     box.dz = 10;
-    doc.timeline().insert(std::make_unique<features::BoxFeature>("b", "Box1", box));
+    doc.timeline().insert(std::make_unique<features::PrimitiveFeature>("b", "Box1", box));
     sketch::Sketch s;
     const int p1 = s.addPoint({10, 10});
     s.addPoint({30, 10});

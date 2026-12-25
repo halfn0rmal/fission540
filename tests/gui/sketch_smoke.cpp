@@ -1136,6 +1136,49 @@ int main(int argc, char* argv[]) {
         ok = ok && shaft && kernel::solidCount(after) == solidsBefore + 1 && near(added, shaftVolume, 1e-4) &&
              kernel::solidAt(after, {onShaft.x + 30.0, onShaft.y, onShaft.z}, 0.5).has_value();
     }
+    // Create > Cylinder from its fields, then a Sphere placed by clicking the cylinder's top
+    // face and joined to it (its upper half shows).
+    {
+        const kernel::Shape before = w.document().body();
+        trigger("Cylinder");
+        QTest::qWait(300);
+        QDialog* cylinderPanel = panelTitled("Cylinder");
+        auto cylSpins = cylinderPanel->findChildren<QDoubleSpinBox*>();
+        cylSpins.at(0)->setValue(8.0);   // diameter
+        cylSpins.at(1)->setValue(12.0);  // height
+        cylSpins.at(2)->setValue(300.0); // x: in front of the origin planes from the home view
+        cylSpins.at(3)->setValue(-300.0); // y
+        QTest::qWait(300);
+        screenshot("9u-cylinder");
+        accept(cylinderPanel);
+        const double cylinder = kernel::volume(w.document().body()) - kernel::volume(before);
+        trigger("Fit");
+        QTest::qWait(400);
+        trigger("Sphere");
+        QTest::qWait(300);
+        QDialog* spherePanel = panelTitled("Sphere");
+        click(at(300.0, -300.0, 12.0));
+        QTest::qWait(300);
+        auto sphereSpins = spherePanel->findChildren<QDoubleSpinBox*>();
+        sphereSpins.at(0)->setValue(4.0); // small enough to stay inside, wherever on the face the click lands
+        for (QComboBox* c : spherePanel->findChildren<QComboBox*>()) {
+            if (c->findText("New body") >= 0) {
+                c->setCurrentIndex(c->findText("Join"));
+            }
+        }
+        const kernel::Point3 centre{sphereSpins.at(1)->value(), sphereSpins.at(2)->value(), sphereSpins.at(3)->value()};
+        QTest::qWait(300);
+        screenshot("9v-sphere");
+        accept(spherePanel);
+        const kernel::Shape after = w.document().body();
+        const double added = kernel::volume(after) - kernel::volume(before);
+        const double expected = std::numbers::pi * 16.0 * 12.0 + 2.0 / 3.0 * std::numbers::pi * 8.0;
+        std::printf("primitives: cylinder %.3f (%.3f), sphere at (%.2f, %.2f, %.2f), added %.3f (%.3f), %d -> %d bodies\n",
+                    cylinder, std::numbers::pi * 16.0 * 12.0, centre.x, centre.y, centre.z, added, expected,
+                    kernel::solidCount(before), kernel::solidCount(after));
+        ok = ok && near(added, expected, 1e-4) && kernel::solidCount(after) == kernel::solidCount(before) + 1 &&
+             std::abs(centre.x - 300.0) < 1.5 && std::abs(centre.y + 300.0) < 1.5 && std::abs(centre.z - 12.0) < 1e-3;
+    }
     const double savedVolume = kernel::volume(w.document().body());
 
     // Save, reopen, and check the design rebuilds the same.
@@ -1147,7 +1190,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 29 &&
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 31 &&
          w.document().appearances().size() == 1;
     screenshot("8-reopened");
     QFile::remove(file);

@@ -1,6 +1,5 @@
 add_library(fission_ui
     src/MainWindow.cpp
-    src/BoxDialog.cpp
     src/SketchEditor.cpp
     src/ExtrudePanel.cpp
     src/FeaturePanel.cpp
@@ -8,7 +7,6 @@ add_library(fission_ui
     src/Theme.cpp
     src/ParametersDialog.cpp
     include/fission/ui/MainWindow.h
-    include/fission/ui/BoxDialog.h
     include/fission/ui/SketchEditor.h
     include/fission/ui/ExtrudePanel.h
     include/fission/ui/FeaturePanel.h

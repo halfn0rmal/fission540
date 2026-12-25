@@ -370,6 +370,46 @@ const QHash<QString, Draw>& drawings() {
             arrowHead(p, {25, 3}, {25, 10}, 6, kBlue);
         };
         d["box"] = [](QPainter& p) { block(p, {16, 29}, 22, 12, kLightBlue); };
+        d["cylinder"] = [](QPainter& p) {
+            // An upright cylinder: shaded side, light top.
+            p.setPen(pen(kInk, 1.4));
+            p.setBrush(kFace);
+            QPainterPath side;
+            side.moveTo(7, 8);
+            side.lineTo(7, 25);
+            side.arcTo(QRectF(7, 21, 18, 8), 180, 180);
+            side.lineTo(25, 8);
+            side.closeSubpath();
+            p.drawPath(side);
+            p.setBrush(kLightBlue);
+            p.drawEllipse(QRectF(7, 4, 18, 8));
+            p.setBrush(Qt::NoBrush);
+        };
+        d["sphere"] = [](QPainter& p) {
+            // A ball with an equator and a highlight.
+            QRadialGradient shade(QPointF(12, 11), 15);
+            shade.setColorAt(0, QColor(236, 244, 250));
+            shade.setColorAt(1, kLightBlue);
+            p.setPen(pen(kInk, 1.4));
+            p.setBrush(shade);
+            p.drawEllipse(QPointF(16, 16), 11.5, 11.5);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.1, Qt::DashLine));
+            p.drawEllipse(QRectF(4.5, 12.5, 23, 7));
+        };
+        d["torus"] = [](QPainter& p) {
+            // A ring seen from above at a slant: outer and inner ellipses.
+            p.setPen(pen(kInk, 1.4));
+            p.setBrush(kLightBlue);
+            QPainterPath ring;
+            ring.addEllipse(QRectF(3, 8, 26, 16));
+            ring.addEllipse(QRectF(11, 13, 10, 5));
+            ring.setFillRule(Qt::OddEvenFill);
+            p.drawPath(ring);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.1));
+            p.drawArc(QRectF(7, 11, 18, 10), 200 * 16, 140 * 16);
+        };
         d["revolve"] = [](QPainter& p) {
             // A vase-like solid of revolution beside its dashed axis, with a turning arrow.
             p.setPen(pen(kOrange, 1.4, Qt::DashLine));

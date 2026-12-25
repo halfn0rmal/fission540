@@ -1,6 +1,6 @@
 #include "fission/ui/MainWindow.h"
 
-#include "fission/features/BoxFeature.h"
+#include "fission/features/PrimitiveFeature.h"
 #include "fission/features/ExtrudeFeature.h"
 #include "fission/features/ImportedBodyFeature.h"
 #include "fission/features/SketchFeature.h"
@@ -9,7 +9,6 @@
 #include "fission/kernel/Compound.h"
 #include "fission/kernel/Modify.h"
 #include "fission/kernel/Properties.h"
-#include "fission/ui/BoxDialog.h"
 #include "fission/ui/ExtrudePanel.h"
 #include "fission/ui/FeaturePanel.h"
 #include "fission/ui/MarkingMenu.h"
@@ -25,6 +24,7 @@
 #include <QCursor>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -64,6 +64,7 @@ using features::ThreadFeature;
 using features::SweepFeature;
 using features::PipeFeature;
 using features::CoilFeature;
+using features::PrimitiveFeature;
 using features::DressUpFeature;
 using features::HoleFeature;
 using features::PatternFeature;
@@ -449,11 +450,17 @@ void MainWindow::createActions() {
     }
 
     createMenu->addSeparator();
-    QAction* box = createMenu->addAction(tr("Box"));
-    connect(box, &QAction::triggered, this, &MainWindow::addBox);
-    box->setIcon(icon("box"));
-    box->setToolTip(tr("Box primitive"));
-    m_modelActions.push_back(box);
+    auto primitive = [&](PrimitiveFeature::Kind kind, const char* iconName, const QString& tip) {
+        QAction* a = createMenu->addAction(icon(iconName), tr(PrimitiveFeature::kindName(kind)));
+        a->setToolTip(tip);
+        connect(a, &QAction::triggered, this, [this, kind] { startPrimitive(kind); });
+        m_modelActions.push_back(a);
+        return a;
+    };
+    QAction* box = primitive(PrimitiveFeature::Kind::Box, "box", tr("A box from a corner"));
+    QAction* cylinder = primitive(PrimitiveFeature::Kind::Cylinder, "cylinder", tr("A cylinder standing on a plane"));
+    QAction* sphere = primitive(PrimitiveFeature::Kind::Sphere, "sphere", tr("A sphere about a centre"));
+    QAction* torus = primitive(PrimitiveFeature::Kind::Torus, "torus", tr("A ring with a round section"));
     auto* modifyMenu = menuBar()->addMenu(tr("&Modify"));
     QAction* fillet = modifyMenu->addAction(icon("fillet"), tr("&Fillet"));
     fillet->setShortcut(QKeySequence(Qt::Key_F));
@@ -572,7 +579,7 @@ void MainWindow::createActions() {
     Ribbon ribbon(toolbar, {tr("SOLID")}, 0);
     ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, sweep, loft, hole, rectPattern, mirror},
                  {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, nullptr, pipeAction, coilAction, hole, threadAction,
-                  nullptr, rectPattern, circPattern, mirror, nullptr, box});
+                  nullptr, rectPattern, circPattern, mirror, nullptr, box, cylinder, sphere, torus});
     ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, combine, move, appearance, parameters},
                  {pressPull, fillet, chamfer, nullptr, shell, draftAction, nullptr, combine, splitBody, scale, move,
                   nullptr, appearance, parameters});
@@ -1000,20 +1007,6 @@ std::string MainWindow::uniqueName(const std::string& type) const {
 
 // ---------------------------------------------------------------------------
 // Commands
-
-void MainWindow::addBox() {
-    if (busy()) {
-        return;
-    }
-    BoxDialog dialog(this);
-    if (dialog.exec() != QDialog::Accepted) {
-        return;
-    }
-    m_document.timeline().insert(
-        std::make_unique<features::BoxFeature>(m_document.nextFeatureId(), uniqueName("Box"), dialog.params()));
-    recompute();
-    recordHistory();
-}
 
 void MainWindow::importFile() {
     if (busy()) {
@@ -1810,6 +1803,31 @@ void MainWindow::readCommandPanel() {
         m_pipeParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
         return;
     }
+    if (m_command == Command::Primitive) {
+        PrimitiveFeature::Params& p = m_primitiveParams;
+        std::size_t i = 0;
+        switch (p.kind) {
+        case PrimitiveFeature::Kind::Box:
+            p.dx = m_panelLengths[i++]->value();
+            p.dy = m_panelLengths[i++]->value();
+            p.dz = m_panelLengths[i++]->value();
+            break;
+        case PrimitiveFeature::Kind::Cylinder:
+            p.diameter = m_panelLengths[i++]->value();
+            p.height = m_panelLengths[i++]->value();
+            break;
+        case PrimitiveFeature::Kind::Sphere:
+            p.diameter = m_panelLengths[i++]->value();
+            break;
+        case PrimitiveFeature::Kind::Torus:
+            p.diameter = m_panelLengths[i++]->value();
+            p.tubeDiameter = m_panelLengths[i++]->value();
+            break;
+        }
+        p.origin = {m_panelLengths[i]->value(), m_panelLengths[i + 1]->value(), m_panelLengths[i + 2]->value()};
+        p.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
+        return;
+    }
     if (m_command == Command::Coil) {
         m_coilParams.turns = m_panelLengths[0]->value();
         m_coilParams.height = m_panelLengths[1]->value();
@@ -2106,6 +2124,23 @@ void MainWindow::updateCommandPreview() {
         m_panelLabels[4]->setText(angle.isEmpty() ? QString::fromUtf8("\u2014") : angle);
         m_viewport->setLayer("preview", lines, labels);
         m_panel->refit();
+        return;
+    }
+    if (m_command == Command::Primitive) {
+        try {
+            viewer::DisplayItem item;
+            item.shape = PrimitiveFeature::tool(m_primitiveParams);
+            item.style.shaded = true;
+            item.style.transparency = 0.45;
+            item.style.onTop = false;
+            item.style.color = m_primitiveParams.operation == features::BodyOperation::Cut ? QColor(220, 60, 60)
+                                                                                           : QColor(60, 140, 230);
+            m_viewport->setLayer("preview", {item});
+            m_panel->setMessage({});
+        } catch (const std::exception& e) {
+            m_viewport->clearLayer("preview");
+            m_panel->setMessage(QString::fromUtf8(e.what()));
+        }
         return;
     }
     if (m_command == Command::Pipe || m_command == Command::Coil) {
@@ -2465,6 +2500,14 @@ void MainWindow::finishCommand(bool accepted) {
     case Command::Coil:
         problem = m_coilParams.sketchId.empty() ? tr("Coil cancelled: no circle was picked") : QString();
         break;
+    case Command::Primitive:
+        try {
+            PrimitiveFeature::tool(m_primitiveParams);
+        } catch (const std::exception& e) {
+            problem = tr("%1 cancelled: %2")
+                          .arg(tr(PrimitiveFeature::kindName(m_primitiveParams.kind)), QString::fromUtf8(e.what()));
+        }
+        break;
     case Command::Sweep:
         problem = m_sweepParams.profile.sketchId.empty() || m_sweepParams.pathSketchId.empty()
                       ? tr("Sweep cancelled: it needs a profile and a path")
@@ -2551,6 +2594,10 @@ void MainWindow::finishCommand(bool accepted) {
                 sketch->setVisible(false);
             }
             break;
+        case Command::Primitive:
+            timeline.insert(std::make_unique<PrimitiveFeature>(
+                id, uniqueName(PrimitiveFeature::kindName(m_primitiveParams.kind)), m_primitiveParams));
+            break;
         case Command::Coil:
             timeline.insert(std::make_unique<CoilFeature>(id, uniqueName("Coil"), m_coilParams));
             if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(m_coilParams.sketchId))) {
@@ -2613,6 +2660,8 @@ void MainWindow::finishCommand(bool accepted) {
                 pi->setParams(m_pipeParams);
             } else if (auto* co = dynamic_cast<CoilFeature*>(f)) {
                 co->setParams(m_coilParams);
+            } else if (auto* pr = dynamic_cast<PrimitiveFeature*>(f)) {
+                pr->setParams(m_primitiveParams);
             }
         }
         timeline.setMarker(m_markerBeforeEdit);
@@ -3606,6 +3655,103 @@ void MainWindow::startCoil(const std::string& editFeatureId) {
     statusBar()->showMessage(tr("Coil: click a sketch circle to wind around"));
 }
 
+namespace {
+
+// The name of the plane a primitive stands on, from its normal.
+QString primitivePlaneName(const kernel::Vec3& up) {
+    auto along = [&](const kernel::Vec3& n) {
+        return std::abs(up.x - n.x) < 1e-9 && std::abs(up.y - n.y) < 1e-9 && std::abs(up.z - n.z) < 1e-9;
+    };
+    if (along(kernel::Plane::xy().normal)) {
+        return QStringLiteral("XY");
+    }
+    if (along(kernel::Plane::xz().normal)) {
+        return QStringLiteral("XZ");
+    }
+    if (along(kernel::Plane::yz().normal)) {
+        return QStringLiteral("YZ");
+    }
+    return QObject::tr("Face");
+}
+
+} // namespace
+
+void MainWindow::startPrimitive(PrimitiveFeature::Kind kind, const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    using Kind = PrimitiveFeature::Kind;
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<PrimitiveFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_primitiveParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_primitiveParams = {};
+        m_primitiveParams.kind = kind;
+        // On an empty design the first primitive is the body; after that, a new body.
+        if (!m_document.body().isNull()) {
+            m_primitiveParams.operation = features::BodyOperation::NewBody;
+        }
+    }
+    PrimitiveFeature::Params& p = m_primitiveParams;
+    kind = p.kind;
+    m_command = Command::Primitive;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr(PrimitiveFeature::kindName(kind)));
+    m_panelSelection = m_panel->addSelection(tr("Plane"));
+    m_panelSelection->setText(primitivePlaneName(p.up));
+    m_panelLengths.clear();
+    switch (kind) {
+    case Kind::Box:
+        m_panelLengths = {m_panel->addLength(tr("Length"), p.dx, 0.001), m_panel->addLength(tr("Width"), p.dy, 0.001),
+                          m_panel->addLength(tr("Height"), p.dz, 0.001)};
+        break;
+    case Kind::Cylinder:
+        m_panelLengths = {m_panel->addLength(tr("Diameter"), p.diameter, 0.001),
+                          m_panel->addLength(tr("Height"), p.height, 0.001)};
+        break;
+    case Kind::Sphere:
+        m_panelLengths = {m_panel->addLength(tr("Diameter"), p.diameter, 0.001)};
+        break;
+    case Kind::Torus:
+        m_panelLengths = {m_panel->addLength(tr("Diameter"), p.diameter, 0.001),
+                          m_panel->addLength(tr("Tube diameter"), p.tubeDiameter, 0.001)};
+        break;
+    }
+    m_panelLengths.push_back(m_panel->addLength(tr("X"), p.origin.x));
+    m_panelLengths.push_back(m_panel->addLength(tr("Y"), p.origin.y));
+    m_panelLengths.push_back(m_panel->addLength(tr("Z"), p.origin.z));
+    m_panelOperation = m_panel->addChoice(tr("Operation"), {tr("Join"), tr("Cut"), tr("Intersect"), tr("New body")},
+                                          static_cast<int>(p.operation));
+    showPlaneChoices(true);
+    openCommandPanel();
+    statusBar()->showMessage(kind == Kind::Box
+                                 ? tr("Box: click an origin plane, construction plane or flat face for its corner")
+                                 : tr("%1: click an origin plane, construction plane or flat face for its centre")
+                                       .arg(tr(PrimitiveFeature::kindName(kind))));
+}
+
+// A click while placing a primitive: a plane or flat face it stands on, at the clicked point.
+void MainWindow::primitiveClicked(const viewer::Pick& pick) {
+    const auto picked = pickedPlane(pick);
+    if (!picked) {
+        return;
+    }
+    const kernel::Plane& plane = picked->first;
+    m_primitiveParams.up = plane.normal;
+    const kernel::Point3 at = pick.point.value_or(plane.origin);
+    m_panelSelection->setText(QString::fromStdString(picked->second));
+    const std::size_t first = m_panelLengths.size() - 3;
+    const double xyz[] = {at.x, at.y, at.z};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const QSignalBlocker block(m_panelLengths[first + i]);
+        m_panelLengths[first + i]->setValue(xyz[i]);
+    }
+    updateCommandPreview();
+}
+
 void MainWindow::startLoft(const std::string& editFeatureId) {
     if (busy()) {
         return;
@@ -3830,6 +3976,8 @@ void MainWindow::editFeature(std::size_t index) {
         startPipe(feature.id());
     } else if (dynamic_cast<const CoilFeature*>(&feature) != nullptr) {
         startCoil(feature.id());
+    } else if (const auto* pr = dynamic_cast<const PrimitiveFeature*>(&feature)) {
+        startPrimitive(pr->params().kind, feature.id());
     } else {
         statusBar()->showMessage(tr("%1 features cannot be edited yet").arg(QString::fromStdString(feature.typeName())),
                                  4000);
@@ -3954,6 +4102,12 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
     if (m_command == Command::DressUp) {
         if (pick && pick->layer == "body" && pick->point) {
             dressUpClick(*pick->point);
+        }
+        return;
+    }
+    if (m_command == Command::Primitive) {
+        if (pick) {
+            primitiveClicked(*pick);
         }
         return;
     }
@@ -4635,8 +4789,8 @@ void MainWindow::refreshPanels() {
         if (type == "Extrude") {
             return icon("extrude");
         }
-        if (type == "Box") {
-            return icon("box");
+        if (const auto* pr = dynamic_cast<const PrimitiveFeature*>(&feature)) {
+            return icon(QString::fromLatin1(PrimitiveFeature::kindName(pr->params().kind)).toLower());
         }
         for (const char* name : {"Revolve", "Fillet", "Chamfer", "Shell", "Hole"}) {
             if (type == name) {

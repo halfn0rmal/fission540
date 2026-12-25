@@ -6,6 +6,7 @@
 #include "fission/features/DressUpFeature.h"
 #include "fission/features/HoleFeature.h"
 #include "fission/features/PatternFeature.h"
+#include "fission/features/PrimitiveFeature.h"
 #include "fission/features/BodyFeatures.h"
 #include "fission/features/SweepLoftFeatures.h"
 #include "fission/features/ExtrudeFeature.h"
@@ -77,7 +78,6 @@ private:
     void createTimeline();
 
     // Modelling commands.
-    void addBox();
     void importFile();
     void createSketch(const kernel::Plane& plane, const std::string& planeName, const std::string& planeFeatureId = {});
     // Origin planes to click, and the model's faces pickable (sketch placement, Offset Plane).
@@ -140,6 +140,8 @@ private:
     void startSweep(const std::string& editFeatureId = {});
     void startPipe(const std::string& editFeatureId = {});
     void startCoil(const std::string& editFeatureId = {});
+    void startPrimitive(features::PrimitiveFeature::Kind kind, const std::string& editFeatureId = {});
+    void primitiveClicked(const viewer::Pick& pick);
     // Whether the running command picks bodies, edges or faces of the body (not profiles).
     [[nodiscard]] bool pickingBody() const;
     // Body commands: toggles the solid (or face, for Press Pull) under a click.
@@ -240,6 +242,7 @@ private:
         Pipe,
         Coil,
         Thread,
+        Primitive,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -278,6 +281,7 @@ private:
     features::SweepFeature::Params m_sweepParams;
     features::PipeFeature::Params m_pipeParams;
     features::CoilFeature::Params m_coilParams;
+    features::PrimitiveFeature::Params m_primitiveParams;
     // Sweep: pickable sketch curves shown, indexed by display tag.
     struct CurveEntry {
         std::string sketchId;

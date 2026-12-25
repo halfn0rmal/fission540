@@ -1,6 +1,6 @@
 add_library(fission_features
     src/BodyOperation.cpp
-    src/BoxFeature.cpp
+    src/PrimitiveFeature.cpp
     src/ImportedBodyFeature.cpp
     src/SketchFeature.cpp
     src/ExtrudeFeature.cpp

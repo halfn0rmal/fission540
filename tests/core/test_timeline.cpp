@@ -1,5 +1,5 @@
 #include "fission/core/Document.h"
-#include "fission/features/BoxFeature.h"
+#include "fission/features/PrimitiveFeature.h"
 #include "fission/kernel/Properties.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -10,19 +10,19 @@
 using namespace fission;
 using Catch::Matchers::WithinRel;
 using features::BodyOperation;
-using features::BoxFeature;
+using features::PrimitiveFeature;
 
 namespace {
 
-BoxFeature& addBox(core::Document& doc, double size, kernel::Point3 origin,
+PrimitiveFeature& addBox(core::Document& doc, double size, kernel::Point3 origin,
                    BodyOperation op = BodyOperation::Join) {
-    BoxFeature::Params params;
+    PrimitiveFeature::Params params;
     params.dx = params.dy = params.dz = size;
     params.origin = origin;
     params.operation = op;
     auto& feature = doc.timeline().insert(
-        std::make_unique<BoxFeature>(doc.nextFeatureId(), "Box", params));
-    return static_cast<BoxFeature&>(feature);
+        std::make_unique<PrimitiveFeature>(doc.nextFeatureId(), "Box", params));
+    return static_cast<PrimitiveFeature&>(feature);
 }
 
 } // namespace

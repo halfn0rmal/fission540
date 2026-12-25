@@ -9,12 +9,6 @@
 
 namespace fission::kernel {
 
-struct Vec3 {
-    double x = 0.0;
-    double y = 0.0;
-    double z = 0.0;
-};
-
 // A sketch plane: origin plus an orthonormal frame. Sketch (u, v) coordinates map to
 // origin + u * xDir + v * yDir(), and yDir() = normal x xDir.
 struct Plane {

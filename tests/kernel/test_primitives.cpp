@@ -49,3 +49,30 @@ TEST_CASE("Saving a shape gives the same text whatever has looked at it", "[kern
     CHECK(fission::kernel::toBrep(box) == before);
     CHECK(fission::kernel::toBrep(fission::kernel::fromBrep(before)) == before);
 }
+
+TEST_CASE("Cylinders, spheres, tori and boxes stand on any plane", "[kernel]") {
+    constexpr double pi = 3.14159265358979323846;
+    const Shape cylinder = makeCylinder({1.0, 2.0, 3.0}, {0.0, 0.0, 1.0}, 5.0, 10.0);
+    CHECK_THAT(volume(cylinder), WithinRel(pi * 25.0 * 10.0, 1e-9));
+    CHECK(faceCount(cylinder) == 3);
+    const MassProperties c = massProperties(cylinder);
+    CHECK_THAT(c.centre.z, WithinRel(8.0, 1e-9));
+    // Standing on XZ (normal -Y) it rises towards -Y.
+    const MassProperties front = massProperties(makeCylinder({}, {0.0, -1.0, 0.0}, 5.0, 10.0));
+    CHECK_THAT(front.centre.y, WithinRel(-5.0, 1e-9));
+
+    CHECK_THAT(volume(makeSphere({0.0, 0.0, 0.0}, 3.0)), WithinRel(4.0 / 3.0 * pi * 27.0, 1e-9));
+    CHECK_THAT(volume(makeTorus({}, {1.0, 0.0, 0.0}, 10.0, 2.0)), WithinRel(2.0 * pi * pi * 10.0 * 4.0, 1e-9));
+    CHECK_THROWS_AS(makeTorus({}, {0.0, 0.0, 1.0}, 2.0, 3.0), KernelError);
+    CHECK_THROWS_AS(makeSphere({}, 0.0), KernelError);
+    CHECK_THROWS_AS(makeCylinder({}, {0.0, 0.0, 0.0}, 1.0, 1.0), KernelError);
+
+    // Upright, the oriented box is the axis-aligned one; on YZ its height runs along +X.
+    const MassProperties upright = massProperties(makeBox(10.0, 20.0, 30.0, {}, {0.0, 0.0, 1.0}));
+    CHECK_THAT(upright.centre.x, WithinRel(5.0, 1e-9));
+    CHECK_THAT(upright.centre.y, WithinRel(10.0, 1e-9));
+    CHECK_THAT(upright.centre.z, WithinRel(15.0, 1e-9));
+    const MassProperties side = massProperties(makeBox(10.0, 20.0, 30.0, {}, {1.0, 0.0, 0.0}));
+    CHECK_THAT(side.centre.x, WithinRel(15.0, 1e-9));
+    CHECK_THAT(side.centre.y, WithinRel(5.0, 1e-9));
+}

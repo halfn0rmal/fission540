@@ -1,6 +1,6 @@
 #include "fission/core/Document.h"
 #include "fission/features/BodyFeatures.h"
-#include "fission/features/BoxFeature.h"
+#include "fission/features/PrimitiveFeature.h"
 #include "fission/io/DesignFile.h"
 #include "fission/kernel/Booleans.h"
 #include "fission/kernel/Compound.h"
@@ -117,11 +117,11 @@ TEST_CASE("Press Pull widens a hole", "[body]") {
 
 TEST_CASE("Body features survive a save/load round trip", "[body][io]") {
     core::Document doc;
-    features::BoxFeature::Params b;
+    features::PrimitiveFeature::Params b;
     b.dx = 20;
     b.dy = 10;
     b.dz = 5;
-    doc.timeline().insert(std::make_unique<features::BoxFeature>(doc.nextFeatureId(), "Box1", b));
+    doc.timeline().insert(std::make_unique<features::PrimitiveFeature>(doc.nextFeatureId(), "Box1", b));
     PressPullFeature::Params pp;
     pp.faces = {{10.0, 5.0, 5.0}};
     pp.distance = 1.0;
@@ -224,11 +224,11 @@ TEST_CASE("Scale about the middle or the origin", "[body][scale]") {
 
 TEST_CASE("Combine, Split and Scale survive a save/load round trip", "[body][io]") {
     core::Document doc;
-    features::BoxFeature::Params b;
+    features::PrimitiveFeature::Params b;
     b.dx = 20;
     b.dy = 10;
     b.dz = 5;
-    doc.timeline().insert(std::make_unique<features::BoxFeature>(doc.nextFeatureId(), "Box1", b));
+    doc.timeline().insert(std::make_unique<features::PrimitiveFeature>(doc.nextFeatureId(), "Box1", b));
     features::SplitBodyFeature::Params sp;
     sp.bodies = {{10.0, 5.0, 5.0}};
     sp.planeName = "YZ";
@@ -354,4 +354,58 @@ TEST_CASE("Thread: a shaft and a hole get modeled threads", "[thread]") {
     // Not a cylinder: refused.
     p.face = {0.0, 0.0, 8.0};
     CHECK_THROWS_AS(features::ThreadFeature::apply(block, p), kernel::KernelError);
+}
+
+TEST_CASE("Primitives combine with the body and survive a save/load round trip", "[body][io]") {
+    using features::PrimitiveFeature;
+    core::Document doc;
+    PrimitiveFeature::Params box;
+    box.dx = 40;
+    box.dy = 40;
+    box.dz = 10;
+    doc.timeline().insert(std::make_unique<PrimitiveFeature>(doc.nextFeatureId(), "Box1", box));
+    PrimitiveFeature::Params hole;
+    hole.kind = PrimitiveFeature::Kind::Cylinder;
+    hole.diameter = 10;
+    hole.height = 10;
+    hole.origin = {20, 20, 0};
+    hole.operation = features::BodyOperation::Cut;
+    doc.timeline().insert(std::make_unique<PrimitiveFeature>(doc.nextFeatureId(), "Cylinder1", hole));
+    PrimitiveFeature::Params ball;
+    ball.kind = PrimitiveFeature::Kind::Sphere;
+    ball.diameter = 10;
+    ball.origin = {100, 0, 0};
+    ball.operation = features::BodyOperation::NewBody;
+    doc.timeline().insert(std::make_unique<PrimitiveFeature>(doc.nextFeatureId(), "Sphere1", ball));
+    PrimitiveFeature::Params ring;
+    ring.kind = PrimitiveFeature::Kind::Torus;
+    ring.diameter = 30;
+    ring.tubeDiameter = 4;
+    ring.origin = {0, 100, 0};
+    ring.up = {0, -1, 0};
+    ring.operation = features::BodyOperation::NewBody;
+    doc.timeline().insert(std::make_unique<PrimitiveFeature>(doc.nextFeatureId(), "Torus1", ring));
+    doc.recompute();
+    for (std::size_t i = 0; i < doc.timeline().size(); ++i) {
+        INFO(doc.timeline().at(i).name() << ": " << doc.timeline().at(i).errorMessage());
+        REQUIRE(doc.timeline().at(i).state() == core::FeatureState::Ok);
+    }
+    CHECK(doc.timeline().at(1).typeName() == "Cylinder");
+    CHECK(kernel::solidCount(doc.body()) == 3);
+    const double pi = std::numbers::pi;
+    const double expected = 40.0 * 40.0 * 10.0 - pi * 25.0 * 10.0 + 4.0 / 3.0 * pi * 125.0 + 2.0 * pi * pi * 15.0 * 4.0;
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(expected, 1e-6));
+
+    const std::string text = io::designToJson(doc);
+    core::Document loaded;
+    io::designFromJson(text, loaded);
+    loaded.recompute();
+    CHECK(io::designToJson(loaded) == text);
+    CHECK_THAT(kernel::volume(loaded.body()), WithinRel(expected, 1e-9));
+    // Expressions reach the panel's fields by label.
+    auto* first = dynamic_cast<PrimitiveFeature*>(&loaded.timeline().at(0));
+    REQUIRE(first != nullptr);
+    CHECK(first->setNumber("Height", 20.0));
+    loaded.recompute();
+    CHECK_THAT(kernel::volume(loaded.body()), WithinRel(expected + 40.0 * 40.0 * 10.0, 1e-6));
 }

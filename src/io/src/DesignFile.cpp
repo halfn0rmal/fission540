@@ -1,7 +1,7 @@
 #include "fission/io/DesignFile.h"
 
 #include "fission/core/Json.h"
-#include "fission/features/BoxFeature.h"
+#include "fission/features/PrimitiveFeature.h"
 #include "fission/features/ConstructionAxisFeature.h"
 #include "fission/features/ConstructionPlaneFeature.h"
 #include "fission/features/DressUpFeature.h"
@@ -987,17 +987,30 @@ std::unique_ptr<core::Feature> readScale(const std::string& id, const std::strin
     return std::make_unique<features::ScaleFeature>(id, name, p);
 }
 
-Json writeBox(const features::BoxFeature& f) {
+constexpr Names<features::PrimitiveFeature::Kind, 4> kPrimitiveKinds{{{
+    {features::PrimitiveFeature::Kind::Box, "box"},
+    {features::PrimitiveFeature::Kind::Cylinder, "cylinder"},
+    {features::PrimitiveFeature::Kind::Sphere, "sphere"},
+    {features::PrimitiveFeature::Kind::Torus, "torus"},
+}}};
+
+// Every primitive is stored under "box" (the only kind older files have).
+Json writeBox(const features::PrimitiveFeature& f) {
     const auto& p = f.params();
     Json j = Json::object();
+    j["kind"] = kPrimitiveKinds.name(p.kind);
     j["size"] = vec3(p.dx, p.dy, p.dz);
+    j["diameter"] = p.diameter;
+    j["height"] = p.height;
+    j["tubeDiameter"] = p.tubeDiameter;
     j["origin"] = vec3(p.origin.x, p.origin.y, p.origin.z);
+    j["up"] = vec3(p.up.x, p.up.y, p.up.z);
     j["operation"] = kOperations.name(p.operation);
     return j;
 }
 
 std::unique_ptr<core::Feature> readBox(const std::string& id, const std::string& name, const Json& j) {
-    features::BoxFeature::Params p;
+    features::PrimitiveFeature::Params p;
     const auto size = readVec3(j.at("size"));
     const auto origin = readVec3(j.at("origin"));
     p.dx = size[0];
@@ -1005,7 +1018,15 @@ std::unique_ptr<core::Feature> readBox(const std::string& id, const std::string&
     p.dz = size[2];
     p.origin = {origin[0], origin[1], origin[2]};
     p.operation = kOperations.value(j.at("operation").string());
-    return std::make_unique<features::BoxFeature>(id, name, p);
+    if (j.has("kind")) {
+        p.kind = kPrimitiveKinds.value(j.at("kind").string());
+        p.diameter = j.at("diameter").number();
+        p.height = j.at("height").number();
+        p.tubeDiameter = j.at("tubeDiameter").number();
+        const auto up = readVec3(j.at("up"));
+        p.up = {up[0], up[1], up[2]};
+    }
+    return std::make_unique<features::PrimitiveFeature>(id, name, p);
 }
 
 } // namespace
@@ -1094,7 +1115,7 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* pp = dynamic_cast<const features::PressPullFeature*>(&f)) {
             fj["type"] = "pressPull";
             fj["pressPull"] = writePressPull(*pp);
-        } else if (const auto* b = dynamic_cast<const features::BoxFeature*>(&f)) {
+        } else if (const auto* b = dynamic_cast<const features::PrimitiveFeature*>(&f)) {
             fj["type"] = "box";
             fj["box"] = writeBox(*b);
         } else if (const auto* imp = dynamic_cast<const features::ImportedBodyFeature*>(&f)) {
