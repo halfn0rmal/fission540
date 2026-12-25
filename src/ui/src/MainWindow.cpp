@@ -709,6 +709,10 @@ void MainWindow::createSketchToolbar() {
         tool(tr("3-Point Circle"), QKeySequence(), SketchEditor::Tool::ThreePointCircle, "threePointCircle");
     QAction* sketchFillet = tool(tr("Fillet"), QKeySequence(), SketchEditor::Tool::Fillet, "sketchFillet");
     QAction* mirror = tool(tr("Mirror"), QKeySequence(), SketchEditor::Tool::Mirror, "mirror");
+    QAction* sketchRectPattern = tool(tr("Rectangular Pattern"), QKeySequence(), SketchEditor::Tool::RectangularPattern,
+                                      "rectPattern");
+    QAction* sketchCircPattern =
+        tool(tr("Circular Pattern"), QKeySequence(), SketchEditor::Tool::CircularPattern, "circPattern");
 
     auto onEditor = [this](auto fn) {
         return [this, fn] {
@@ -799,7 +803,7 @@ void MainWindow::createSketchToolbar() {
                  {line, rectangleMenu->menuAction(), circleMenu->menuAction(), arcMenu->menuAction(), polygon, ellipse,
                   slot, spline, point, nullptr,
                   offset,
-                  mirror, nullptr, projectMenu->menuAction(), nullptr, dimension});
+                  mirror, sketchRectPattern, sketchCircPattern, nullptr, projectMenu->menuAction(), nullptr, dimension});
     ribbon.group(tr("MODIFY"), {sketchFillet, trim, extend, construction},
                  {sketchFillet, trim, extend, nullptr, construction, remove});
     ribbon.group(tr("CONSTRAINTS"), constraintActions, constraintActions);

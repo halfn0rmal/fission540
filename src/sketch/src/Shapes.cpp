@@ -330,6 +330,94 @@ std::vector<int> mirror(Sketch& s, const std::vector<int>& geometries, int mirro
     return created;
 }
 
+namespace {
+
+// One pattern instance: a move, or a turn about a centre point.
+struct Placement {
+    Vec2 offset;
+    double angle = 0.0;
+};
+
+std::vector<int> pattern(Sketch& s, const std::vector<int>& geometries, const std::vector<Placement>& places,
+                         std::optional<Ref> centre) {
+    std::vector<int> created;
+    std::vector<int> sources;
+    for (int g : geometries) {
+        if (g >= 0 && g < s.geometryCount() && std::find(sources.begin(), sources.end(), g) == sources.end() &&
+            !(centre && centre->geom == g && s.geometry(g).type == GeomType::Point)) {
+            sources.push_back(g);
+        }
+    }
+    if (sources.empty()) {
+        return created;
+    }
+    const Vec2 c = centre ? s.point(*centre) : Vec2{};
+    for (const Placement& place : places) {
+        const double cs = std::cos(place.angle);
+        const double sn = std::sin(place.angle);
+        auto move = [&](Vec2 p) {
+            if (!centre) {
+                return p + place.offset;
+            }
+            const Vec2 d = p - c;
+            return c + Vec2{cs * d.x - sn * d.y, sn * d.x + cs * d.y};
+        };
+        for (int g : sources) {
+            Geometry m = s.geometry(g);
+            m.external = false;
+            m.a = move(m.a);
+            m.b = move(m.b);
+            m.c = move(m.c);
+            m.major = move(m.major);
+            for (Vec2& f : m.fit) {
+                f = move(f);
+            }
+            const int copy = s.addGeometry(m);
+            created.push_back(copy);
+            for (Role role : Sketch::pointRoles(m.type)) {
+                Constraint k = make(ConstraintType::Pattern, {g, role}, {copy, role}, centre.value_or(Ref{}));
+                k.value = centre ? place.angle : place.offset.x;
+                k.value2 = centre ? 0.0 : place.offset.y;
+                s.addConstraint(k); // fully determined copies: no need to check each one
+            }
+            if (m.type == GeomType::Circle) {
+                s.addConstraint(make(ConstraintType::Equal, {g, Role::Edge}, {copy, Role::Edge}));
+            }
+        }
+    }
+    solve(s);
+    return created;
+}
+
+} // namespace
+
+std::vector<int> rectangularPattern(Sketch& s, const std::vector<int>& geometries, Vec2 step1, int count1, Vec2 step2,
+                                    int count2) {
+    std::vector<Placement> places;
+    for (int i = 0; i < std::max(1, count1); ++i) {
+        for (int j = 0; j < std::max(1, count2); ++j) {
+            if (i != 0 || j != 0) {
+                places.push_back({step1 * static_cast<double>(i) + step2 * static_cast<double>(j), 0.0});
+            }
+        }
+    }
+    return pattern(s, geometries, places, std::nullopt);
+}
+
+std::vector<int> circularPattern(Sketch& s, const std::vector<int>& geometries, Ref centre, int count, double angle) {
+    if (!centre.valid() || centre.geom >= s.geometryCount()) {
+        return {};
+    }
+    const int n = std::max(1, count);
+    const bool full = std::abs(angle) >= 2.0 * std::numbers::pi - 1e-9;
+    const double step = full ? angle / n : (n > 1 ? angle / (n - 1) : 0.0);
+    std::vector<Placement> places;
+    for (int i = 1; i < n; ++i) {
+        places.push_back({{}, step * i});
+    }
+    return pattern(s, geometries, places, centre);
+}
+
 } // namespace fission::sketch
 
 // ---------------------------------------------------------------------------

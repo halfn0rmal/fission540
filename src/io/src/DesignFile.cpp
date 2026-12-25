@@ -76,7 +76,7 @@ constexpr Names<Role, 4> kRoles{{{
     {Role::Center, "center"},
 }}};
 
-constexpr Names<ConstraintType, 20> kConstraintTypes{{{
+constexpr Names<ConstraintType, 21> kConstraintTypes{{{
     {ConstraintType::Coincident, "coincident"},
     {ConstraintType::PointOnObject, "pointOnObject"},
     {ConstraintType::Horizontal, "horizontal"},
@@ -90,6 +90,7 @@ constexpr Names<ConstraintType, 20> kConstraintTypes{{{
     {ConstraintType::Collinear, "collinear"},
     {ConstraintType::Symmetric, "symmetric"},
     {ConstraintType::Fix, "fix"},
+    {ConstraintType::Pattern, "pattern"},
     {ConstraintType::Distance, "distance"},
     {ConstraintType::DistanceX, "distanceX"},
     {ConstraintType::DistanceY, "distanceY"},

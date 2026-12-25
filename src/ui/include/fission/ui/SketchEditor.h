@@ -13,6 +13,10 @@
 #include <optional>
 #include <vector>
 
+class QComboBox;
+class QDoubleSpinBox;
+class QLabel;
+class QSpinBox;
 class QWidget;
 
 namespace fission::viewer {
@@ -21,6 +25,8 @@ struct DisplayItem;
 }
 
 namespace fission::ui {
+
+class FeaturePanel;
 
 // Interactive editing of one sketch in the viewport: drawing tools with snapping and
 // automatic constraints, constraints and dimensions on the selection, dragging, undo.
@@ -53,6 +59,8 @@ public:
         Ellipse,
         TwoPointCircle,
         ThreePointCircle,
+        RectangularPattern,
+        CircularPattern,
     };
 
     SketchEditor(viewer::OcctViewport* viewport, QWidget* dialogParent, kernel::Plane plane,
@@ -165,6 +173,18 @@ private:
     // Mirror: pick curves (or select them first), then the mirror line.
     void mirrorClick(sketch::Vec2 p);
     [[nodiscard]] QString mirrorHint() const;
+    // Rectangular / Circular Pattern: a panel of counts and spacing; clicks pick the curves
+    // (and, circular, a point to turn about).
+    void openPatternPanel();
+    void closePatternPanel();
+    void patternClick(sketch::Vec2 p);
+    void readPatternPanel();
+    // Patterns the picked curves in `sketch` as the panel says; returns the copies.
+    std::vector<int> applyPattern(sketch::Sketch& sketch) const;
+    [[nodiscard]] QString patternHint() const;
+    [[nodiscard]] bool patterning() const {
+        return m_tool == Tool::RectangularPattern || m_tool == Tool::CircularPattern;
+    }
     // A value box in the view (dimension value or fillet radius) is taking key presses.
     [[nodiscard]] bool valueBoxActive() const { return editingDimensionValue() || m_filletCorner.has_value(); }
     // The nearest curve (not a point) within picking distance.
@@ -231,6 +251,24 @@ private:
     std::optional<std::pair<sketch::Ref, sketch::Ref>> m_filletCorner;
     std::vector<int> m_mirrorObjects;
     bool m_mirrorPickLine = false;
+    struct PatternSettings {
+        int count = 3;
+        double distance = 10.0;
+        int direction = 0; // 0: along X (then Y), 1: along Y (then X)
+        int count2 = 1;
+        double distance2 = 10.0;
+        int ringCount = 6;
+        double angle = 360.0; // degrees
+    };
+    PatternSettings m_pattern; // remembered between patterns
+    std::vector<int> m_patternObjects;
+    sketch::Ref m_patternCentre{0, sketch::Role::Start}; // the sketch origin by default
+    FeaturePanel* m_patternPanel = nullptr;
+    QLabel* m_patternObjectsLabel = nullptr;
+    QLabel* m_patternCentreLabel = nullptr;
+    std::vector<QSpinBox*> m_patternCounts;
+    std::vector<QDoubleSpinBox*> m_patternValues;
+    QComboBox* m_patternDirection = nullptr;
 
     std::vector<sketch::Sketch> m_undo;
     std::vector<sketch::Sketch> m_redo;

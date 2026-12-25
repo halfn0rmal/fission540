@@ -1,11 +1,17 @@
 #include "fission/ui/SketchEditor.h"
 
+#include "fission/ui/FeaturePanel.h"
+
 #include "fission/features/SketchFeature.h"
 #include "fission/sketch/Edit.h"
 #include "fission/sketch/Shapes.h"
 #include "fission/viewer/OcctViewport.h"
 
+#include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QEvent>
+#include <QLabel>
+#include <QSpinBox>
 #include <QKeyEvent>
 #include <QWidget>
 
@@ -290,6 +296,9 @@ QString toolHint(SketchEditor::Tool tool, std::size_t clicks) {
         return clicks == 0   ? QObject::tr("3-Point Rectangle: click the first corner")
                : clicks == 1 ? QObject::tr("3-Point Rectangle: click the second corner (sets the direction)")
                              : QObject::tr("3-Point Rectangle: click to set the width");
+    case T::RectangularPattern:
+    case T::CircularPattern:
+        return {}; // patternHint
     case T::Offset:
         return clicks == 0 ? QObject::tr("Offset: click a curve (its connected chain is offset)")
                            : QObject::tr("Offset: click to place, or type the distance and Enter");
@@ -326,6 +335,7 @@ SketchEditor::SketchEditor(viewer::OcctViewport* viewport, QWidget* dialogParent
 }
 
 SketchEditor::~SketchEditor() {
+    closePatternPanel();
     m_viewport->removeEventFilter(this);
     m_viewport->endPlaneInput();
     m_viewport->clearLayer("sketch");
@@ -336,8 +346,23 @@ SketchEditor::~SketchEditor() {
 double SketchEditor::pixel() const { return m_viewport->planePixelSize(); }
 
 void SketchEditor::setTool(Tool tool) {
+    closePatternPanel();
+    m_patternObjects.clear();
     m_mirrorObjects.clear();
     m_mirrorPickLine = false;
+    if (tool == Tool::RectangularPattern || tool == Tool::CircularPattern) {
+        // Curves (and points) selected beforehand are what gets patterned.
+        for (const Item& item : m_selection) {
+            if (item.kind == Item::Kind::Edge ||
+                (item.kind == Item::Kind::Point && m_sketch.geometry(item.ref.geom).type == GeomType::Point)) {
+                if (std::find(m_patternObjects.begin(), m_patternObjects.end(), item.ref.geom) ==
+                    m_patternObjects.end()) {
+                    m_patternObjects.push_back(item.ref.geom);
+                }
+            }
+        }
+        m_patternCentre = {0, Role::Start};
+    }
     if (tool == Tool::Mirror) {
         // Curves selected beforehand are what gets mirrored; next comes the line.
         for (const Item& item : m_selection) {
@@ -358,8 +383,11 @@ void SketchEditor::setTool(Tool tool) {
     m_clicks.clear();
     clearDimensionState();
     resetFields();
-    if (tool != Tool::Select && tool != Tool::Mirror) {
+    if (tool != Tool::Select && tool != Tool::Mirror && !patterning()) {
         m_selection.clear();
+    }
+    if (patterning()) {
+        openPatternPanel();
     }
     emit toolChanged(tool);
     refresh();
@@ -456,6 +484,7 @@ void SketchEditor::sketchChanged() {
 void SketchEditor::updateStatus() {
     QString text = m_tool == Tool::Dimension || editingDimensionValue() ? dimensionHint()
                    : m_tool == Tool::Mirror                              ? mirrorHint()
+                   : patterning()                                        ? patternHint()
                    : m_filletCorner ? tr("Fillet: type the radius and press Enter (or click elsewhere); Esc cancels")
                                     : toolHint(m_tool, m_clicks.size());
     const int dof = m_analysis.degreesOfFreedom;
@@ -616,6 +645,10 @@ void SketchEditor::onPressed(QPointF uv, Qt::MouseButton button, Qt::KeyboardMod
         break;
     case Tool::Mirror:
         mirrorClick(p);
+        break;
+    case Tool::RectangularPattern:
+    case Tool::CircularPattern:
+        patternClick(p);
         break;
     default:
         drawClick(p);
@@ -1560,6 +1593,148 @@ QString SketchEditor::mirrorHint() const {
     }
     return tr("Mirror: %n picked; click more, or press Enter and click the mirror line (or click a construction line)",
               nullptr, static_cast<int>(m_mirrorObjects.size()));
+}
+
+void SketchEditor::openPatternPanel() {
+    const bool ring = m_tool == Tool::CircularPattern;
+    auto* panel = new FeaturePanel(m_dialogParent, ring ? tr("Circular Pattern") : tr("Rectangular Pattern"));
+    m_patternObjectsLabel = panel->addSelection(tr("Objects"));
+    m_patternCounts.clear();
+    m_patternValues.clear();
+    m_patternDirection = nullptr;
+    m_patternCentreLabel = nullptr;
+    if (ring) {
+        m_patternCentreLabel = panel->addSelection(tr("Center Point"));
+        m_patternCounts = {panel->addCount(tr("Quantity"), m_pattern.ringCount, 2)};
+        m_patternValues = {panel->addAngle(tr("Angle"), m_pattern.angle)};
+    } else {
+        m_patternDirection = panel->addChoice(tr("Direction"), {tr("Along X"), tr("Along Y")}, m_pattern.direction);
+        m_patternCounts = {panel->addCount(tr("Quantity"), m_pattern.count, 1)};
+        m_patternValues = {panel->addLength(tr("Distance"), m_pattern.distance)};
+        m_patternCounts.push_back(panel->addCount(tr("Quantity 2"), m_pattern.count2, 1));
+        m_patternValues.push_back(panel->addLength(tr("Distance 2"), m_pattern.distance2));
+    }
+    m_patternPanel = panel;
+    connect(panel, &FeaturePanel::changed, this, [this] {
+        readPatternPanel();
+        refreshPreview();
+    });
+    connect(panel, &QDialog::accepted, this, [this] {
+        readPatternPanel();
+        if (m_patternObjects.empty()) {
+            emit statusChanged(tr("Pattern cancelled: no curves were picked"));
+        } else {
+            pushUndo();
+            const auto created = applyPattern(m_sketch);
+            if (created.empty()) {
+                m_undo.pop_back();
+            } else {
+                sketchChanged();
+            }
+        }
+        m_selection.clear();
+        setTool(Tool::Select);
+    });
+    connect(panel, &QDialog::rejected, this, [this] { setTool(Tool::Select); });
+    readPatternPanel();
+    panel->showBeside(QRect(m_viewport->mapToGlobal(QPoint(0, 0)), m_viewport->size()));
+}
+
+void SketchEditor::closePatternPanel() {
+    if (m_patternPanel == nullptr) {
+        return;
+    }
+    FeaturePanel* panel = m_patternPanel;
+    m_patternPanel = nullptr;
+    m_patternObjectsLabel = nullptr;
+    m_patternCentreLabel = nullptr;
+    m_patternCounts.clear();
+    m_patternValues.clear();
+    m_patternDirection = nullptr;
+    panel->disconnect(this);
+    panel->hide();
+    panel->deleteLater();
+}
+
+void SketchEditor::readPatternPanel() {
+    if (m_patternPanel == nullptr) {
+        return;
+    }
+    if (m_tool == Tool::CircularPattern) {
+        m_pattern.ringCount = m_patternCounts[0]->value();
+        m_pattern.angle = m_patternValues[0]->value();
+        const bool origin = m_patternCentre.geom == 0;
+        m_patternCentreLabel->setText(origin ? tr("Origin") : tr("Point"));
+    } else {
+        m_pattern.direction = m_patternDirection->currentIndex();
+        m_pattern.count = m_patternCounts[0]->value();
+        m_pattern.distance = m_patternValues[0]->value();
+        m_pattern.count2 = m_patternCounts[1]->value();
+        m_pattern.distance2 = m_patternValues[1]->value();
+    }
+    m_patternObjectsLabel->setText(m_patternObjects.empty()
+                                       ? tr("Click curves")
+                                       : tr("%n selected", nullptr, static_cast<int>(m_patternObjects.size())));
+}
+
+std::vector<int> SketchEditor::applyPattern(sketch::Sketch& s) const {
+    if (m_tool == Tool::CircularPattern) {
+        return sketch::circularPattern(s, m_patternObjects, m_patternCentre, m_pattern.ringCount,
+                                       m_pattern.angle * std::numbers::pi / 180.0);
+    }
+    const Vec2 x{1.0, 0.0};
+    const Vec2 y{0.0, 1.0};
+    const bool alongY = m_pattern.direction == 1;
+    return sketch::rectangularPattern(s, m_patternObjects, (alongY ? y : x) * m_pattern.distance, m_pattern.count,
+                                      (alongY ? x : y) * m_pattern.distance2, m_pattern.count2);
+}
+
+void SketchEditor::patternClick(Vec2 p) {
+    const auto hit = hitTest(p);
+    if (!hit || hit->kind == Item::Kind::Constraint) {
+        return;
+    }
+    const int g = hit->ref.geom;
+    const sketch::Geometry& geo = m_sketch.geometry(g);
+    if (hit->kind == Item::Kind::Point) {
+        // A point: the centre of a circular pattern; a sketch point is patterned otherwise.
+        if (m_tool == Tool::CircularPattern) {
+            m_patternCentre = hit->ref;
+            readPatternPanel();
+            refresh();
+            refreshPreview();
+            updateStatus();
+            return;
+        }
+        if (geo.type != GeomType::Point || geo.external) {
+            return; // the ends of curves come along with their curves
+        }
+    }
+    const auto it = std::find(m_patternObjects.begin(), m_patternObjects.end(), g);
+    if (it != m_patternObjects.end()) {
+        m_patternObjects.erase(it);
+    } else {
+        m_patternObjects.push_back(g);
+    }
+    m_selection.clear();
+    for (int o : m_patternObjects) {
+        const bool point = m_sketch.geometry(o).type == GeomType::Point;
+        m_selection.push_back(Item{point ? Item::Kind::Point : Item::Kind::Edge, {o, point ? Role::Start : Role::Edge}, -1});
+    }
+    readPatternPanel();
+    refresh();
+    refreshPreview();
+    updateStatus();
+}
+
+QString SketchEditor::patternHint() const {
+    if (m_tool == Tool::CircularPattern) {
+        return m_patternObjects.empty()
+                   ? tr("Circular Pattern: click the curves to pattern, and a point to turn about (the origin by default)")
+                   : tr("Circular Pattern: click more curves, a point to turn about, or OK");
+    }
+    return m_patternObjects.empty() ? tr("Rectangular Pattern: click the curves to pattern")
+                                    : tr("Rectangular Pattern: click more curves, set the counts and distances, then OK");
 }
 
 // ---------------------------------------------------------------------------
@@ -2910,9 +3085,16 @@ void SketchEditor::refreshPreview() {
             labels.push_back(label);
         }
     }
+    if (patterning() && !m_patternObjects.empty()) {
+        sketch::Sketch temp = m_sketch;
+        for (int g : applyPattern(temp)) {
+            add(features::SketchFeature::toPlanarCurve(temp.geometry(g)));
+        }
+    }
     // Snap marker.
     const bool drawing = m_tool != Tool::Select && m_tool != Tool::Dimension && m_tool != Tool::Fillet &&
-                         m_tool != Tool::Mirror && m_tool != Tool::Trim && m_tool != Tool::Extend;
+                         m_tool != Tool::Mirror && m_tool != Tool::Trim && m_tool != Tool::Extend &&
+                         !patterning();
     if (drawing && (s.point.valid() || s.edge.valid())) {
         DisplayItem marker;
         marker.shape = kernel::makeVertex(m_plane.toWorld(s.pos.x, s.pos.y));

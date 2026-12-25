@@ -106,6 +106,8 @@ enum class ConstraintType {
     Collinear,     // a, b: lines
     Symmetric,     // a, b: points, c: line of symmetry
     Fix,           // a: point, held at (value, value2)
+    Pattern,       // a, b: points; b is a moved by (value, value2), or with c (a point)
+                   // given, a turned `value` radians counter-clockwise about c
     // Dimensions (value is mm or radians)
     Distance,  // a: line edge (length); or a, b: points; or a: point, b: line
     DistanceX, // a, b: points, or a: line edge; signed b.x - a.x

@@ -52,6 +52,19 @@ std::optional<int> filletCorner(Sketch& sketch, Ref endA, Ref endB, double radiu
 // mirrored pieces copied. Returns the new geometry.
 std::vector<int> mirror(Sketch& sketch, const std::vector<int>& geometries, int mirrorLine);
 
+// Fusion's sketch Rectangular Pattern: copies of the geometry at i * step1 + j * step2 for
+// i < count1, j < count2 (the original at 0, 0). Every point of a copy is tied to its
+// original by a Pattern constraint (circles also by Equal), so the copies follow when the
+// originals move or change. Returns the new geometry.
+std::vector<int> rectangularPattern(Sketch& sketch, const std::vector<int>& geometries, Vec2 step1, int count1,
+                                    Vec2 step2 = {}, int count2 = 1);
+
+// Fusion's sketch Circular Pattern: `count` instances (the original first) turned about the
+// point `centre`, over `angle` radians counter-clockwise; a full turn spaces them evenly,
+// less puts the last at `angle`. Tied to the originals like rectangularPattern.
+std::vector<int> circularPattern(Sketch& sketch, const std::vector<int>& geometries, Ref centre, int count,
+                                 double angle);
+
 // The connected chain of lines and arcs through `geom` (ends meeting within `tolerance`),
 // in order; a circle on its own is a chain of one.
 std::vector<int> connectedChain(const Sketch& sketch, int geom, double tolerance = 1e-6);

@@ -34,6 +34,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <numbers>
+#include <optional>
 #include <utility>
 
 using namespace fission;
@@ -1179,6 +1180,55 @@ int main(int argc, char* argv[]) {
         ok = ok && near(added, expected, 1e-4) && kernel::solidCount(after) == kernel::solidCount(before) + 1 &&
              std::abs(centre.x - 300.0) < 1.5 && std::abs(centre.y + 300.0) < 1.5 && std::abs(centre.z - 12.0) < 1e-3;
     }
+    // Sketch Circular Pattern: an 80 mm circle at (150, -250) ringed four times about the
+    // origin. The copies are tied to the original, so they stay put when re-solved.
+    {
+        trigger("Home");
+        trigger("XY plane (top)");
+        QTest::qWait(300);
+        trigger("Circle");
+        click(at(150, -250));
+        hover(window->viewport(), at(190, -250));
+        typeValues({"80"});
+        QTest::qWait(300);
+        trigger("Circular Pattern");
+        QTest::qWait(300);
+        QDialog* ringPanel = panelTitled("Circular Pattern");
+        click(at(150, -210)); // on the circle (a click on its centre would set the pattern's centre)
+        QTest::qWait(300);
+        ringPanel->findChildren<QSpinBox*>().at(0)->setValue(4);
+        QTest::qWait(300);
+        screenshot("9w-sketch-circular-pattern");
+        accept(ringPanel);
+        clickFinish();
+        QTest::qWait(300);
+        const auto& ringTl = w.document().timeline();
+        const auto* ringSketch = dynamic_cast<const features::SketchFeature*>(&ringTl.at(ringTl.size() - 1));
+        int circles = 0;
+        int patterned = 0;
+        bool placed = false;
+        if (ringSketch != nullptr) {
+            const sketch::Sketch& sk = ringSketch->sketch();
+            std::optional<sketch::Vec2> first;
+            for (int g = 0; g < sk.geometryCount(); ++g) {
+                if (sk.geometry(g).type == sketch::GeomType::Circle) {
+                    ++circles;
+                    const sketch::Vec2 c = sk.geometry(g).c;
+                    if (!first) {
+                        first = c; // the original, drawn by clicking near (150, -250)
+                    }
+                    // The copy a quarter turn on.
+                    placed = placed || (std::abs(c.x + first->y) < 1e-6 && std::abs(c.y - first->x) < 1e-6);
+                }
+            }
+            for (const sketch::Constraint& c : sk.constraints()) {
+                patterned += c.type == sketch::ConstraintType::Pattern ? 1 : 0;
+            }
+        }
+        std::printf("sketch circular pattern: %d circles (4), %d pattern constraints (3), quarter-turn copy %s\n",
+                    circles, patterned, placed ? "placed" : "missing");
+        ok = ok && circles == 4 && patterned == 3 && placed;
+    }
     const double savedVolume = kernel::volume(w.document().body());
 
     // Save, reopen, and check the design rebuilds the same.
@@ -1190,7 +1240,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 31 &&
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 32 &&
          w.document().appearances().size() == 1;
     screenshot("8-reopened");
     QFile::remove(file);

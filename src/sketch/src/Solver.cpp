@@ -329,6 +329,22 @@ int residuals(const Constraint& k, const Local<T>* A, const Local<T>* B, const L
         out[1] = p.y - T(k.value2);
         return 2;
     }
+    case CT::Pattern: {
+        const P<T> p = pointOf(*A, k.a.role);
+        const P<T> q = pointOf(*B, k.b.role);
+        if (C == nullptr) {
+            out[0] = q.x - p.x - T(k.value);
+            out[1] = q.y - p.y - T(k.value2);
+            return 2;
+        }
+        const P<T> c = pointOf(*C, k.c.role);
+        const double cs = std::cos(k.value);
+        const double sn = std::sin(k.value);
+        const P<T> d = p - c;
+        out[0] = q.x - c.x - (T(cs) * d.x - T(sn) * d.y);
+        out[1] = q.y - c.y - (T(sn) * d.x + T(cs) * d.y);
+        return 2;
+    }
     case CT::Distance: {
         if (k.a.role == Role::Edge && B == nullptr) {
             out[0] = len(A->b - A->a) - T(k.value);
@@ -665,6 +681,7 @@ private:
         case ConstraintType::Collinear:
         case ConstraintType::Symmetric:
         case ConstraintType::Fix:
+        case ConstraintType::Pattern:
         case ConstraintType::Offset:
             return 2;
         default:
@@ -880,6 +897,8 @@ bool isValid(const Sketch& s, const Constraint& c) {
         return isPoint(s, c.a) && isPoint(s, c.b) && c.a != c.b && isEdge(s, c.c, true, false);
     case CT::Fix:
         return isPoint(s, c.a) && noB && noC;
+    case CT::Pattern:
+        return isPoint(s, c.a) && isPoint(s, c.b) && c.a.geom != c.b.geom && (noC || isPoint(s, c.c));
     case CT::Distance:
         if (isEdge(s, c.a, true, false) && noB) {
             return noC;

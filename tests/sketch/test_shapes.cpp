@@ -149,6 +149,49 @@ TEST_CASE("Mirror copies geometry symmetrically across a line", "[shapes]") {
     CHECK_THAT(s.geometry(created[1]).b.x, WithinAbs(0.0, 1e-6));
 }
 
+TEST_CASE("Sketch patterns copy geometry that follows the originals", "[shapes]") {
+    Sketch s;
+    const int line = s.addLine({10, 0}, {20, 0});
+    const int circle = s.addCircle({15, 5}, 2);
+    const auto grid = rectangularPattern(s, {line, circle}, {0, 10}, 3, {30, 0}, 2);
+    REQUIRE(grid.size() == 2 * 5);
+    REQUIRE(solve(s).converged);
+    // Instance (i=2, j=1) of the circle: the 5th placement's second geometry.
+    CHECK_THAT(s.geometry(grid[9]).c.x, WithinAbs(45.0, 1e-9));
+    CHECK_THAT(s.geometry(grid[9]).c.y, WithinAbs(25.0, 1e-9));
+    // Dragging the original line drags every copy of it; resizing the circle resizes copies.
+    REQUIRE(drag(s, {line, Role::Start}, {8, -1}));
+    CHECK_THAT(s.geometry(grid[2]).a.x, WithinAbs(s.geometry(line).a.x, 1e-6)); // placement (1, 0)
+    CHECK_THAT(s.geometry(grid[2]).a.y, WithinAbs(s.geometry(line).a.y + 10.0, 1e-6));
+    REQUIRE(addConstraint(s, make(ConstraintType::Radius, {circle, Role::Edge}, {}, 3.0)) == AddStatus::Added);
+    CHECK_THAT(s.geometry(grid[9]).r, WithinAbs(3.0, 1e-6));
+    // The copies are fully placed by their originals: no freedom added.
+    Sketch plain;
+    plain.addLine({10, 0}, {20, 0});
+    plain.addCircle({15, 5}, 2);
+    Sketch copied = plain;
+    rectangularPattern(copied, {1, 2}, {0, 10}, 3);
+    CHECK(analyse(copied).degreesOfFreedom == analyse(plain).degreesOfFreedom);
+
+    // Four slots' worth of arcs around the origin, over a full turn.
+    Sketch t;
+    const int arc = t.addArc({10, 0}, {12, 0}, {8, 0});
+    const auto ring = circularPattern(t, {arc}, {0, Role::Start}, 4, 2.0 * std::numbers::pi);
+    REQUIRE(ring.size() == 3);
+    CHECK_THAT(t.geometry(ring[0]).c.x, WithinAbs(0.0, 1e-9));
+    CHECK_THAT(t.geometry(ring[0]).c.y, WithinAbs(10.0, 1e-9));
+    CHECK_THAT(t.geometry(ring[1]).a.x, WithinAbs(-12.0, 1e-9));
+    REQUIRE(drag(t, {arc, Role::Center}, {11, 0}));
+    CHECK_THAT(t.geometry(ring[2]).c.y, WithinAbs(-t.geometry(arc).c.x, 1e-6));
+    // Less than a full turn: the last instance sits at the angle.
+    Sketch u;
+    const int point = u.addPoint({10, 0});
+    const auto fan = circularPattern(u, {point}, {0, Role::Start}, 3, std::numbers::pi / 2.0);
+    REQUIRE(fan.size() == 2);
+    CHECK_THAT(u.geometry(fan[1]).a.y, WithinAbs(10.0, 1e-9));
+    CHECK(circularPattern(u, {point}, {}, 3, 1.0).empty());
+}
+
 TEST_CASE("Splines: a closed one is a profile, an open one closes a region", "[sketch][spline]") {
     sketch::Sketch s;
     s.addSpline({{0, 0}, {20, -5}, {30, 10}, {10, 20}}, true);
