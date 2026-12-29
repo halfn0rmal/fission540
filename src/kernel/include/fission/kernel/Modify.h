@@ -111,6 +111,11 @@ double isoCoarsePitch(double diameter);
 // Shafts get the thread cut into them; holes get it cut outward.
 Shape thread(const Shape& body, const Shape& face, double pitch, double length, Point3 start);
 
+// Fusion's Thicken: faces given a thickness, each connected patch becoming a solid. Positive
+// thickness grows along the faces' outward normals, negative inwards; `symmetric` puts half
+// on each side. Throws if the offset fails (too thick for the curvature).
+Shape thicken(const std::vector<Shape>& faces, double thickness, bool symmetric);
+
 // Fuses solids into one shape (a compound of the pieces if they do not touch).
 Shape fuseAll(const std::vector<Shape>& shapes);
 

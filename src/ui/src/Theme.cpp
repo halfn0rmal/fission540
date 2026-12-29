@@ -904,6 +904,25 @@ const QHash<QString, Draw>& drawings() {
             arrowHead(p, {27, 3.5}, {27, 9}, 4.2, kBlue);
             arrowHead(p, {27, 24.5}, {27, 19}, 4.2, kBlue);
         };
+        d["thicken"] = [](QPainter& p) {
+            // A curved sheet (lit) given a thickness beneath it, an arrow across the thickness.
+            QPainterPath top;
+            top.moveTo(3, 15);
+            top.cubicTo(11, 5, 19, 25, 29, 13);
+            QPainterPath slab = top;
+            slab.lineTo(29, 21);
+            slab.cubicTo(19, 33, 11, 13, 3, 23);
+            slab.closeSubpath();
+            p.setPen(pen(kInk, 1.2));
+            p.setBrush(kFace);
+            p.drawPath(slab);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 2.0));
+            p.drawPath(top);
+            p.setPen(pen(kBlue, 1.4));
+            p.drawLine(QPointF(16, 16.5), QPointF(16, 24));
+            arrowHead(p, {16, 26.5}, {16, 22}, 3.6, kBlue);
+        };
         d["move"] = [](QPainter& p) {
             // A four-way move cross over a small block.
             block(p, {16, 25}, 12, 6, kFace);

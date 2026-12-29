@@ -894,6 +894,25 @@ std::unique_ptr<core::Feature> readPressPull(const std::string& id, const std::s
     return std::make_unique<features::PressPullFeature>(id, name, p);
 }
 
+Json writeThicken(const features::ThickenFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["faces"] = pointsJson(p.faces);
+    j["thickness"] = p.thickness;
+    j["symmetric"] = p.symmetric;
+    j["operation"] = kOperations.name(p.operation);
+    return j;
+}
+
+std::unique_ptr<core::Feature> readThicken(const std::string& id, const std::string& name, const Json& j) {
+    features::ThickenFeature::Params p;
+    p.faces = readPoints(j.at("faces"));
+    p.thickness = j.at("thickness").number();
+    p.symmetric = j.boolean("symmetric", false);
+    p.operation = kOperations.value(j.at("operation").string());
+    return std::make_unique<features::ThickenFeature>(id, name, p);
+}
+
 Json writeThread(const features::ThreadFeature& f) {
     const auto& p = f.params();
     Json j = Json::object();
@@ -1113,6 +1132,9 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* mi = dynamic_cast<const features::MirrorFeature*>(&f)) {
             fj["type"] = "mirror";
             fj["mirror"] = writeMirror(*mi);
+        } else if (const auto* tk = dynamic_cast<const features::ThickenFeature*>(&f)) {
+            fj["type"] = "thicken";
+            fj["thicken"] = writeThicken(*tk);
         } else if (const auto* pp = dynamic_cast<const features::PressPullFeature*>(&f)) {
             fj["type"] = "pressPull";
             fj["pressPull"] = writePressPull(*pp);
@@ -1232,6 +1254,8 @@ void designFromJson(const std::string& text, core::Document& document) {
                 f = readMove(id, name, fj.at("move"));
             } else if (type == "mirror") {
                 f = readMirror(id, name, fj.at("mirror"));
+            } else if (type == "thicken") {
+                f = readThicken(id, name, fj.at("thicken"));
             } else if (type == "pressPull") {
                 f = readPressPull(id, name, fj.at("pressPull"));
             } else if (type == "box") {

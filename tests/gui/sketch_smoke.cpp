@@ -1180,6 +1180,33 @@ int main(int argc, char* argv[]) {
         ok = ok && near(added, expected, 1e-4) && kernel::solidCount(after) == kernel::solidCount(before) + 1 &&
              std::abs(centre.x - 300.0) < 1.5 && std::abs(centre.y + 300.0) < 1.5 && std::abs(centre.z - 12.0) < 1e-3;
     }
+    // Thicken: the cylinder's side, 1 mm outwards, as a new body (a tube around it).
+    {
+        const kernel::Shape before = w.document().body();
+        trigger("Home");
+        trigger("Fit");
+        QTest::qWait(400);
+        trigger("T&hicken");
+        QTest::qWait(300);
+        QDialog* thickenPanel = panelTitled("Thicken");
+        const double s45 = 4.0 * std::sqrt(0.5);
+        click(at(300.0 + s45, -300.0 - s45, 6.0)); // the side facing the camera
+        QTest::qWait(300);
+        thickenPanel->findChildren<QDoubleSpinBox*>().at(0)->setValue(1.0);
+        QTest::qWait(600);
+        screenshot("9x-thicken");
+        accept(thickenPanel);
+        const auto& tlT = w.document().timeline();
+        const auto& last = tlT.at(tlT.size() - 1);
+        const kernel::Shape after = w.document().body();
+        const double added = kernel::volume(after) - kernel::volume(before);
+        const double expected = std::numbers::pi * (25.0 - 16.0) * 12.0;
+        std::printf("thicken: %s %s, added %.3f (%.3f), %d -> %d bodies\n", last.typeName().c_str(),
+                    last.state() == core::FeatureState::Ok ? "ok" : last.errorMessage().c_str(), added, expected,
+                    kernel::solidCount(before), kernel::solidCount(after));
+        ok = ok && last.typeName() == "Thicken" && last.state() == core::FeatureState::Ok &&
+             near(added, expected, 1e-3) && kernel::solidCount(after) == kernel::solidCount(before) + 1;
+    }
     // Sketch Circular Pattern: an 80 mm circle at (150, -250) ringed four times about the
     // origin. The copies are tied to the original, so they stay put when re-solved.
     {
@@ -1240,7 +1267,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 32 &&
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 33 &&
          w.document().appearances().size() == 1;
     screenshot("8-reopened");
     QFile::remove(file);

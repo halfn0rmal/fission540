@@ -55,6 +55,7 @@ using features::ConstructionPlaneFeature;
 using features::MirrorFeature;
 using features::MoveFeature;
 using features::PressPullFeature;
+using features::ThickenFeature;
 using features::LoftFeature;
 using features::CombineFeature;
 using features::SplitBodyFeature;
@@ -512,7 +513,10 @@ void MainWindow::createActions() {
     QAction* mirror = createMenu->addAction(icon("mirrorBody"), tr("M&irror"));
     mirror->setToolTip(tr("Mirror bodies across a plane"));
     connect(mirror, &QAction::triggered, this, [this] { startMirror(); });
-    for (QAction* a : {fillet, chamfer, shell, pressPull, move, mirror}) {
+    QAction* thicken = createMenu->addAction(icon("thicken"), tr("T&hicken"));
+    thicken->setToolTip(tr("Give faces a thickness, as a new body or joined to the body"));
+    connect(thicken, &QAction::triggered, this, [this] { startThicken(); });
+    for (QAction* a : {fillet, chamfer, shell, pressPull, move, mirror, thicken}) {
         m_modelActions.push_back(a);
     }
 
@@ -561,7 +565,7 @@ void MainWindow::createActions() {
     m_mirrorAction = mirror;
     m_pressPullAction = pressPull;
     for (QAction* a : {sketchButton, extrude, revolve, box, fillet, chamfer, shell, hole, rectPattern, circPattern,
-                       offsetPlane, pressPull, move, mirror, sweep, loft}) {
+                       offsetPlane, pressPull, move, mirror, thicken, sweep, loft}) {
         connect(a, &QAction::triggered, this, [this, a] { m_lastModelCommand = a; });
     }
 
@@ -579,7 +583,7 @@ void MainWindow::createActions() {
     Ribbon ribbon(toolbar, {tr("SOLID")}, 0);
     ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, sweep, loft, hole, rectPattern, mirror},
                  {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, nullptr, pipeAction, coilAction, hole, threadAction,
-                  nullptr, rectPattern, circPattern, mirror, nullptr, box, cylinder, sphere, torus});
+                  nullptr, rectPattern, circPattern, mirror, thicken, nullptr, box, cylinder, sphere, torus});
     ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, combine, move, appearance, parameters},
                  {pressPull, fillet, chamfer, nullptr, shell, draftAction, nullptr, combine, splitBody, scale, move,
                   nullptr, appearance, parameters});
@@ -1764,6 +1768,12 @@ void MainWindow::readCommandPanel() {
         m_pressParams.distance = m_panelSize->value();
         return;
     }
+    if (m_command == Command::Thicken) {
+        m_thickenParams.thickness = m_panelSize->value();
+        m_thickenParams.symmetric = m_panelChoices[0]->currentIndex() == 1;
+        m_thickenParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
+        return;
+    }
     if (m_command == Command::Combine) {
         m_combineParams.operation = static_cast<CombineFeature::Operation>(m_panelChoices[1]->currentIndex());
         m_combineParams.keepTools = m_panelChoices[2]->currentIndex() == 1;
@@ -2228,7 +2238,7 @@ void MainWindow::updateCommandPreview() {
     }
     if (m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull ||
         m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale ||
-        m_command == Command::Draft || m_command == Command::Thread) {
+        m_command == Command::Draft || m_command == Command::Thread || m_command == Command::Thicken) {
         if (m_command == Command::Mirror || m_command == Command::Split || m_command == Command::Draft) {
             // Planes can be clicked only while the panel picks the plane; else bodies win.
             const bool planeMode = m_panelChoices[0]->currentIndex() == 1;
@@ -2254,6 +2264,8 @@ void MainWindow::updateCommandPreview() {
                 result = DraftFeature::apply(m_commandInput, m_draftParams);
             } else if (m_command == Command::Thread) {
                 result = m_threadHasFace ? ThreadFeature::apply(m_commandInput, m_threadParams) : m_commandInput;
+            } else if (m_command == Command::Thicken) {
+                result = ThickenFeature::apply(m_commandInput, m_thickenParams);
             } else {
                 result = PressPullFeature::apply(m_commandInput, m_pressParams);
             }
@@ -2263,6 +2275,7 @@ void MainWindow::updateCommandPreview() {
             m_viewport->setBody(m_commandInput, true);
             const bool nothing = m_command == Command::PressPull ? m_pressParams.faces.empty()
                                  : m_command == Command::Draft   ? m_draftParams.faces.empty()
+                                 : m_command == Command::Thicken ? m_thickenParams.faces.empty()
                                  : m_command == Command::Thread  ? !m_threadHasFace
                                  : m_command == Command::Combine ? !m_combineHasTarget || m_combineParams.tools.empty()
                                                                  : pickedBodies()->empty();
@@ -2474,6 +2487,9 @@ void MainWindow::finishCommand(bool accepted) {
     case Command::Draft:
         problem = m_draftParams.faces.empty() ? tr("Draft cancelled: no faces were selected") : QString();
         break;
+    case Command::Thicken:
+        problem = m_thickenParams.faces.empty() ? tr("Thicken cancelled: no faces were selected") : QString();
+        break;
     case Command::Thread:
         problem = !m_threadHasFace ? tr("Thread cancelled: no face was selected") : QString();
         break;
@@ -2575,6 +2591,9 @@ void MainWindow::finishCommand(bool accepted) {
         case Command::Draft:
             timeline.insert(std::make_unique<DraftFeature>(id, uniqueName("Draft"), m_draftParams));
             break;
+        case Command::Thicken:
+            timeline.insert(std::make_unique<ThickenFeature>(id, uniqueName("Thicken"), m_thickenParams));
+            break;
         case Command::Thread:
             timeline.insert(std::make_unique<ThreadFeature>(id, uniqueName("Thread"), m_threadParams));
             break;
@@ -2646,6 +2665,8 @@ void MainWindow::finishCommand(bool accepted) {
                 mi->setParams(m_mirrorParams);
             } else if (auto* pp = dynamic_cast<PressPullFeature*>(f)) {
                 pp->setParams(m_pressParams);
+            } else if (auto* tk = dynamic_cast<ThickenFeature*>(f)) {
+                tk->setParams(m_thickenParams);
             } else if (auto* lo = dynamic_cast<LoftFeature*>(f)) {
                 lo->setParams(m_loftParams);
             } else if (auto* df = dynamic_cast<DraftFeature*>(f)) {
@@ -3172,7 +3193,7 @@ bool MainWindow::pickingBody() const {
     return m_command == Command::DressUp || m_command == Command::Move || m_command == Command::Mirror ||
            m_command == Command::PressPull || m_command == Command::Combine || m_command == Command::Split ||
            m_command == Command::Scale || m_command == Command::Measure || m_command == Command::Properties ||
-           m_command == Command::Draft ||
+           m_command == Command::Draft || m_command == Command::Thicken ||
            m_command == Command::Appearance || m_command == Command::Thread ||
            (m_command == Command::Pattern && m_patternParams.objects == PatternFeature::Objects::Bodies);
 }
@@ -3317,6 +3338,43 @@ void MainWindow::startPressPull(const std::string& editFeatureId) {
     m_panelSize->setSingleStep(0.5);
     openCommandPanel();
     statusBar()->showMessage(tr("Press Pull: click faces, then type how far to move them (negative pushes in)"));
+}
+
+void MainWindow::startThicken(const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<ThickenFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_thickenParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_thickenParams = {};
+    }
+    if (noBody(m_document.body())) {
+        if (!m_commandFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(tr("There is no body with faces to thicken yet"), 6000);
+        return;
+    }
+    m_commandInput = m_document.body();
+    m_command = Command::Thicken;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, tr("Thicken"));
+    m_panelSelection = m_panel->addSelection(tr("Faces"));
+    m_panelSize = m_panel->addLength(tr("Thickness"), m_thickenParams.thickness);
+    m_panelSize->setSingleStep(0.5);
+    m_panelChoices = {m_panel->addChoice(tr("Direction"), {tr("One side"), tr("Symmetric")},
+                                         m_thickenParams.symmetric ? 1 : 0)};
+    m_panelOperation = m_panel->addChoice(tr("Operation"), {tr("Join"), tr("Cut"), tr("Intersect"), tr("New body")},
+                                          static_cast<int>(m_thickenParams.operation));
+    openCommandPanel();
+    statusBar()->showMessage(tr("Thicken: click faces, then type the thickness (negative goes into the body)"));
 }
 
 void MainWindow::startThread(const std::string& editFeatureId) {
@@ -3830,8 +3888,10 @@ void MainWindow::bodyCommandClick(const kernel::Point3& at) {
         updateCommandPreview();
         return;
     }
-    if (m_command == Command::PressPull || m_command == Command::Draft) {
-        auto& refs = m_command == Command::Draft ? m_draftParams.faces : m_pressParams.faces;
+    if (m_command == Command::PressPull || m_command == Command::Draft || m_command == Command::Thicken) {
+        auto& refs = m_command == Command::Draft     ? m_draftParams.faces
+                     : m_command == Command::Thicken ? m_thickenParams.faces
+                                                     : m_pressParams.faces;
         const auto face = kernel::findFace(m_commandInput, at, reach);
         if (!face) {
             return;
@@ -3879,11 +3939,14 @@ void MainWindow::bodyCommandClick(const kernel::Point3& at) {
 void MainWindow::showBodySelection() {
     std::vector<viewer::DisplayItem> picked;
     int count = 0;
-    if (m_command == Command::PressPull || m_command == Command::Draft || m_command == Command::Thread) {
+    if (m_command == Command::PressPull || m_command == Command::Draft || m_command == Command::Thread ||
+        m_command == Command::Thicken) {
         try {
             PressPullFeature::Params faces = m_pressParams;
             if (m_command == Command::Draft) {
                 faces.faces = m_draftParams.faces;
+            } else if (m_command == Command::Thicken) {
+                faces.faces = m_thickenParams.faces;
             } else if (m_command == Command::Thread) {
                 faces.faces.clear();
                 if (m_threadHasFace) {
@@ -3962,6 +4025,8 @@ void MainWindow::editFeature(std::size_t index) {
         startMirror(feature.id());
     } else if (dynamic_cast<const PressPullFeature*>(&feature) != nullptr) {
         startPressPull(feature.id());
+    } else if (dynamic_cast<const ThickenFeature*>(&feature) != nullptr) {
+        startThicken(feature.id());
     } else if (dynamic_cast<const LoftFeature*>(&feature) != nullptr) {
         startLoft(feature.id());
     } else if (dynamic_cast<const DraftFeature*>(&feature) != nullptr) {
@@ -4212,7 +4277,7 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
     }
     if ((m_command == Command::Move || m_command == Command::Mirror || m_command == Command::PressPull ||
          m_command == Command::Combine || m_command == Command::Split || m_command == Command::Scale ||
-         m_command == Command::Draft || m_command == Command::Thread ||
+         m_command == Command::Draft || m_command == Command::Thread || m_command == Command::Thicken ||
          (m_command == Command::Pattern && m_patternParams.objects == PatternFeature::Objects::Bodies)) &&
         pick && pick->layer == "body" && pick->point) {
         bodyCommandClick(*pick->point);
@@ -4821,6 +4886,9 @@ void MainWindow::refreshPanels() {
         }
         if (type == "Press Pull") {
             return icon("pressPull");
+        }
+        if (type == "Thicken") {
+            return icon("thicken");
         }
         if (type == "Loft") {
             return icon("loft");

@@ -63,6 +63,7 @@
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Shell.hxx>
 #include <gp_Ax1.hxx>
 
 #include <cmath>
@@ -1047,6 +1048,106 @@ Shape thread(const Shape& body, const Shape& face, double pitch, double length, 
     } catch (const Standard_Failure& e) {
         throw KernelError(std::string("The thread could not be made: ") + e.GetMessageString());
     }
+}
+
+namespace {
+
+// Faces grouped into patches that share edges.
+std::vector<std::vector<TopoDS_Face>> connectedPatches(const std::vector<Shape>& faces) {
+    std::vector<TopoDS_Face> all;
+    for (const Shape& f : faces) {
+        const TopoDS_Shape s = occt::native(f);
+        if (s.IsNull() || s.ShapeType() != TopAbs_FACE) {
+            throw KernelError("Only faces can be thickened");
+        }
+        all.push_back(TopoDS::Face(s));
+    }
+    std::vector<int> group(all.size(), -1);
+    std::vector<std::vector<TopoDS_Face>> patches;
+    for (std::size_t seed = 0; seed < all.size(); ++seed) {
+        if (group[seed] >= 0) {
+            continue;
+        }
+        const int g = static_cast<int>(patches.size());
+        patches.emplace_back();
+        std::vector<std::size_t> todo{seed};
+        group[seed] = g;
+        while (!todo.empty()) {
+            const std::size_t i = todo.back();
+            todo.pop_back();
+            patches[static_cast<std::size_t>(g)].push_back(all[i]);
+            TopTools_IndexedMapOfShape edges;
+            TopExp::MapShapes(all[i], TopAbs_EDGE, edges);
+            for (std::size_t j = 0; j < all.size(); ++j) {
+                if (group[j] >= 0) {
+                    continue;
+                }
+                for (TopExp_Explorer ex(all[j], TopAbs_EDGE); ex.More(); ex.Next()) {
+                    if (edges.Contains(ex.Current())) {
+                        group[j] = g;
+                        todo.push_back(j);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return patches;
+}
+
+// One side of a thickened patch: the solid between the faces and their offset by `by`.
+TopoDS_Shape thickenSide(const std::vector<TopoDS_Face>& patch, double by) {
+    BRep_Builder builder;
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    for (const TopoDS_Face& f : patch) {
+        builder.Add(shell, f);
+    }
+    TopoDS_Shape out;
+    try {
+        BRepOffset_MakeOffset make;
+        make.Initialize(shell, by, 1e-4, BRepOffset_Skin, false, false, GeomAbs_Intersection, true);
+        make.MakeOffsetShape();
+        if (make.IsDone()) {
+            out = make.Shape();
+        }
+    } catch (const Standard_Failure&) {
+        out.Nullify();
+    }
+    if (validSolid(out)) {
+        return out;
+    }
+    // Flat faces can always be swept straight along their normals.
+    std::vector<Shape> slabs;
+    for (const TopoDS_Face& f : patch) {
+        const auto n = outwardNormal(f);
+        if (!n) {
+            throw KernelError("The faces could not be thickened that much");
+        }
+        slabs.push_back(occt::wrap(BRepPrimAPI_MakePrism(f, gp_Vec(*n) * by).Shape()));
+    }
+    return occt::native(fuseAll(slabs));
+}
+
+} // namespace
+
+Shape thicken(const std::vector<Shape>& faces, double thickness, bool symmetric) {
+    if (faces.empty()) {
+        throw KernelError("No faces selected");
+    }
+    if (std::abs(thickness) < 1e-6) {
+        throw KernelError("The thickness must not be zero");
+    }
+    std::vector<Shape> solids;
+    for (const auto& patch : connectedPatches(faces)) {
+        if (symmetric) {
+            solids.push_back(fuseAll({occt::wrap(thickenSide(patch, thickness / 2.0)),
+                                      occt::wrap(thickenSide(patch, -thickness / 2.0))}));
+        } else {
+            solids.push_back(occt::wrap(thickenSide(patch, thickness)));
+        }
+    }
+    return fuseAll(solids);
 }
 
 Shape fuseAll(const std::vector<Shape>& shapes) {

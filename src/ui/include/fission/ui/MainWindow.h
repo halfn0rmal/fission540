@@ -123,6 +123,7 @@ private:
     void startMove(const std::string& editFeatureId = {});
     void startMirror(const std::string& editFeatureId = {});
     void startPressPull(const std::string& editFeatureId = {});
+    void startThicken(const std::string& editFeatureId = {});
     void startLoft(const std::string& editFeatureId = {});
     void startCombine(const std::string& editFeatureId = {});
     void startMeasure();
@@ -243,6 +244,7 @@ private:
         Coil,
         Thread,
         Primitive,
+        Thicken,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -264,6 +266,7 @@ private:
     features::MoveFeature::Params m_moveParams;
     features::MirrorFeature::Params m_mirrorParams;
     features::PressPullFeature::Params m_pressParams;
+    features::ThickenFeature::Params m_thickenParams;
     features::LoftFeature::Params m_loftParams;
     features::CombineFeature::Params m_combineParams;
     bool m_combineHasTarget = false;

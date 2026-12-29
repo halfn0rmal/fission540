@@ -409,3 +409,57 @@ TEST_CASE("Primitives combine with the body and survive a save/load round trip",
     loaded.recompute();
     CHECK_THAT(kernel::volume(loaded.body()), WithinRel(expected + 40.0 * 40.0 * 10.0, 1e-6));
 }
+
+TEST_CASE("Thicken gives faces a thickness, flat or curved, and survives a round trip", "[body][io]") {
+    // The top of the box, 2 up: a new 20 x 10 x 2 body above it.
+    features::ThickenFeature::Params p;
+    p.faces = {{10.0, 5.0, 5.0}};
+    p.thickness = 2.0;
+    const kernel::Shape up = features::ThickenFeature::apply(box(), p);
+    CHECK(kernel::solidCount(up) == 2);
+    CHECK_THAT(kernel::volume(up), WithinRel(20.0 * 10.0 * 7.0, 1e-6));
+    // Two touching faces (top and front) make one bent plate; negative goes into the body.
+    p.faces = {{10.0, 5.0, 5.0}, {10.0, 0.0, 2.5}};
+    p.thickness = -1.0;
+    const kernel::Shape inward = features::ThickenFeature::tool(box(), p);
+    CHECK(kernel::solidCount(inward) == 1);
+    CHECK_THAT(kernel::volume(inward), WithinRel(20.0 * (10.0 * 1.0 + 4.0 * 1.0), 1e-6));
+    // Symmetric: half each side; Join adds only the outer half.
+    p.faces = {{10.0, 5.0, 5.0}};
+    p.thickness = 2.0;
+    p.symmetric = true;
+    CHECK_THAT(kernel::volume(features::ThickenFeature::tool(box(), p)), WithinRel(400.0, 1e-6));
+    p.operation = features::BodyOperation::Join;
+    const kernel::Shape joined = features::ThickenFeature::apply(box(), p);
+    CHECK(kernel::solidCount(joined) == 1);
+    CHECK_THAT(kernel::volume(joined), WithinRel(20.0 * 10.0 * 6.0, 1e-6));
+    // A curved face: a cylinder's side, 1 thick outwards, is a tube.
+    const kernel::Shape cyl = kernel::makeCylinder({0.0, 0.0, 0.0}, {0.0, 0.0, 1.0}, 5.0, 10.0);
+    features::ThickenFeature::Params c;
+    c.faces = {{5.0, 0.0, 5.0}};
+    c.thickness = 1.0;
+    CHECK_THAT(kernel::volume(features::ThickenFeature::tool(cyl, c)),
+               WithinRel(std::numbers::pi * (36.0 - 25.0) * 10.0, 1e-4));
+
+    core::Document doc;
+    features::PrimitiveFeature::Params b;
+    b.dx = 20;
+    b.dy = 10;
+    b.dz = 5;
+    doc.timeline().insert(std::make_unique<features::PrimitiveFeature>(doc.nextFeatureId(), "Box1", b));
+    features::ThickenFeature::Params t;
+    t.faces = {{10.0, 5.0, 5.0}};
+    t.thickness = 3.0;
+    t.symmetric = true;
+    t.operation = features::BodyOperation::Join;
+    doc.timeline().insert(std::make_unique<features::ThickenFeature>(doc.nextFeatureId(), "Thicken1", t));
+    doc.recompute();
+    REQUIRE(doc.timeline().at(1).state() == core::FeatureState::Ok);
+    CHECK_THAT(kernel::volume(doc.body()), WithinRel(20.0 * 10.0 * 6.5, 1e-6));
+    const std::string text = io::designToJson(doc);
+    core::Document loaded;
+    io::designFromJson(text, loaded);
+    loaded.recompute();
+    CHECK(io::designToJson(loaded) == text);
+    CHECK_THAT(kernel::volume(loaded.body()), WithinRel(kernel::volume(doc.body()), 1e-12));
+}

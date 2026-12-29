@@ -159,6 +159,34 @@ kernel::Shape PressPullFeature::execute(const kernel::Shape& input, const core::
     return apply(input, m_params);
 }
 
+// --- Thicken -------------------------------------------------------------------------
+
+ThickenFeature::ThickenFeature(std::string id, std::string name, Params params)
+    : core::Feature(std::move(id), std::move(name)), m_params(std::move(params)) {}
+
+kernel::Shape ThickenFeature::tool(const kernel::Shape& body, const Params& p) {
+    PressPullFeature::Params as;
+    as.faces = p.faces;
+    return kernel::thicken(PressPullFeature::resolve(body, as), p.thickness, p.symmetric);
+}
+
+kernel::Shape ThickenFeature::apply(const kernel::Shape& body, const Params& p) {
+    return applyOperation(body, tool(body, p), p.operation);
+}
+
+kernel::Shape ThickenFeature::execute(const kernel::Shape& input, const core::ComputeContext& /*context*/) {
+    return apply(input, m_params);
+}
+
+bool ThickenFeature::setNumber(const std::string& field, double value) {
+    if (field == "Thickness") {
+        m_params.thickness = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 // --- Draft ----------------------------------------------------------------------------
 
 DraftFeature::DraftFeature(std::string id, std::string name, Params params)

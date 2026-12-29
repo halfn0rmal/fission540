@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fission/core/Feature.h"
+#include "fission/features/BodyOperation.h"
 #include "fission/kernel/Planar.h"
 
 #include <string>
@@ -91,6 +92,35 @@ public:
 
     static kernel::Shape apply(const kernel::Shape& body, const Params& params);
     static std::vector<kernel::Shape> resolve(const kernel::Shape& body, const Params& params);
+
+protected:
+    kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
+
+private:
+    Params m_params;
+};
+
+// Fusion's Thicken: faces of the body given a thickness, as new bodies or combined with the
+// body. Positive thickness goes out of the body, negative into it.
+class ThickenFeature : public core::Feature {
+public:
+    struct Params {
+        std::vector<kernel::Point3> faces;
+        double thickness = 2.0;
+        bool symmetric = false;
+        BodyOperation operation = BodyOperation::NewBody;
+    };
+
+    ThickenFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return "Thicken"; }
+    bool setNumber(const std::string& field, double value) override;
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    // The thickened faces alone, and that combined with the body.
+    static kernel::Shape tool(const kernel::Shape& body, const Params& params);
+    static kernel::Shape apply(const kernel::Shape& body, const Params& params);
 
 protected:
     kernel::Shape execute(const kernel::Shape& input, const core::ComputeContext& context) override;
