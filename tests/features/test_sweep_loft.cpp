@@ -1,5 +1,6 @@
 #include "fission/core/Document.h"
 #include "fission/features/ConstructionPlaneFeature.h"
+#include "fission/features/PrimitiveFeature.h"
 #include "fission/features/SketchFeature.h"
 #include "fission/features/SweepLoftFeatures.h"
 #include "fission/io/DesignFile.h"
@@ -133,4 +134,70 @@ TEST_CASE("Coil around a sketch circle", "[coil]") {
     static_cast<features::CoilFeature&>(doc.timeline().at(1)).setParams(p);
     doc.recompute();
     CHECK(doc.timeline().at(1).state() == core::FeatureState::Error);
+}
+
+TEST_CASE("Rib fills between a line and an L bracket; Web stretches to the wall", "[rib]") {
+    core::Document doc;
+    features::PrimitiveFeature::Params base;
+    base.dx = 40;
+    base.dy = 20;
+    base.dz = 5;
+    doc.timeline().insert(std::make_unique<features::PrimitiveFeature>("b1", "Box1", base));
+    features::PrimitiveFeature::Params wall;
+    wall.dx = 5;
+    wall.dy = 20;
+    wall.dz = 40;
+    wall.operation = features::BodyOperation::Join;
+    doc.timeline().insert(std::make_unique<features::PrimitiveFeature>("b2", "Box2", wall));
+    const double bracket = 40.0 * 20.0 * 5.0 + 5.0 * 20.0 * 35.0;
+    REQUIRE_THAT(bodyVolume(doc), WithinRel(bracket, 1e-9));
+
+    // On XZ through the middle (u = x, v = z): a diagonal from the wall to the base.
+    kernel::Plane mid = kernel::Plane::xz();
+    mid.origin = {0.0, 10.0, 0.0};
+    sketch::Sketch side;
+    const int diagonal = side.addLine({5.0, 25.0}, {25.0, 5.0});
+    addSketch(doc, "side", mid, side);
+    features::RibFeature::Params r;
+    r.sketchId = "side";
+    r.curves = {diagonal};
+    r.thickness = 2.0;
+    doc.timeline().insert(std::make_unique<features::RibFeature>("r", "Rib1", r));
+    // The triangle under the diagonal (legs 20), 2 thick.
+    CHECK_THAT(bodyVolume(doc), WithinRel(bracket + 200.0 * 2.0, 1e-6));
+    CHECK(kernel::solidCount(doc.body()) == 1);
+
+    // On the base's top: a line from x = 10 to 30 along y = 4. Its wall end stretches to
+    // the wall at x = 5; its free end stays at 30. 2 wide, 10 up.
+    kernel::Plane top = kernel::Plane::xy();
+    top.origin = {0.0, 0.0, 5.0};
+    sketch::Sketch plan;
+    const int line = plan.addLine({10.0, 4.0}, {30.0, 4.0});
+    addSketch(doc, "plan", top, plan);
+    features::RibFeature::Params w;
+    w.kind = features::RibFeature::Kind::Web;
+    w.sketchId = "plan";
+    w.curves = {line};
+    w.thickness = 2.0;
+    w.depth = 10.0;
+    doc.timeline().insert(std::make_unique<features::RibFeature>("w", "Web1", w));
+    CHECK_THAT(bodyVolume(doc), WithinRel(bracket + 400.0 + 25.0 * 2.0 * 10.0, 1e-6));
+    CHECK(doc.timeline().at(5).typeName() == "Web");
+
+    const std::string text = io::designToJson(doc);
+    core::Document loaded;
+    io::designFromJson(text, loaded);
+    CHECK_THAT(bodyVolume(loaded), WithinRel(bracket + 400.0 + 500.0, 1e-6));
+    CHECK(io::designToJson(loaded) == text);
+
+    // A curve facing away from the body is an error.
+    sketch::Sketch away;
+    const int far = away.addLine({60.0, 60.0}, {70.0, 70.0});
+    features::RibFeature::Params bad = r;
+    auto* sideSketch = dynamic_cast<features::SketchFeature*>(doc.timeline().find("side"));
+    sideSketch->setSketch(away);
+    bad.curves = {far};
+    static_cast<features::RibFeature&>(doc.timeline().at(3)).setParams(bad);
+    doc.recompute();
+    CHECK(doc.timeline().at(3).state() == core::FeatureState::Error);
 }

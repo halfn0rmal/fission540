@@ -140,6 +140,7 @@ private:
     std::vector<kernel::Point3>* pickedBodies();
     void startSweep(const std::string& editFeatureId = {});
     void startPipe(const std::string& editFeatureId = {});
+    void startRib(features::RibFeature::Kind kind, const std::string& editFeatureId = {});
     void startCoil(const std::string& editFeatureId = {});
     void startPrimitive(features::PrimitiveFeature::Kind kind, const std::string& editFeatureId = {});
     void primitiveClicked(const viewer::Pick& pick);
@@ -245,6 +246,7 @@ private:
         Thread,
         Primitive,
         Thicken,
+        Rib,
     };
     Command m_command = Command::None;
     FeaturePanel* m_panel = nullptr;
@@ -283,6 +285,7 @@ private:
     bool m_threadHasFace = false;
     features::SweepFeature::Params m_sweepParams;
     features::PipeFeature::Params m_pipeParams;
+    features::RibFeature::Params m_ribParams;
     features::CoilFeature::Params m_coilParams;
     features::PrimitiveFeature::Params m_primitiveParams;
     // Sweep: pickable sketch curves shown, indexed by display tag.

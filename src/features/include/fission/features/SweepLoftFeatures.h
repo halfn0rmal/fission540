@@ -129,4 +129,41 @@ private:
     Params m_params;
 };
 
+// Fusion's Rib and Web: thin walls from open sketch curves, fitted to the body.
+// Rib: from each curve, square to it in the sketch plane, until it meets the body; the
+// thickness is across the sketch plane. Web: each curve thickened in the sketch plane and
+// extruded `depth` along its normal, lines stretched at free ends to meet the body.
+class RibFeature : public ToolFeature {
+public:
+    enum class Kind {
+        Rib,
+        Web,
+    };
+    struct Params {
+        Kind kind = Kind::Rib;
+        std::string sketchId;
+        std::vector<int> curves; // geometries of the sketch
+        double thickness = 2.0;
+        bool symmetric = true; // Rib: centred on the sketch plane, else along its normal
+        double depth = 10.0;   // Web: along the sketch normal; negative goes the other way
+        BodyOperation operation = BodyOperation::Join;
+    };
+
+    RibFeature(std::string id, std::string name, Params params);
+
+    [[nodiscard]] std::string typeName() const override { return m_params.kind == Kind::Web ? "Web" : "Rib"; }
+    bool setNumber(const std::string& field, double value) override;
+    [[nodiscard]] const Params& params() const { return m_params; }
+    void setParams(Params params) { m_params = std::move(params); }
+
+    [[nodiscard]] kernel::Shape tool(const core::ComputeContext& context, const kernel::Shape& body) const override;
+    [[nodiscard]] BodyOperation operation() const override { return m_params.operation; }
+
+    static kernel::Shape buildTool(const Params& params, const kernel::Shape& body,
+                                   const std::function<const SketchFeature*(const std::string&)>& find);
+
+private:
+    Params m_params;
+};
+
 } // namespace fission::features

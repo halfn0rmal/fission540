@@ -64,6 +64,7 @@ using features::DraftFeature;
 using features::ThreadFeature;
 using features::SweepFeature;
 using features::PipeFeature;
+using features::RibFeature;
 using features::CoilFeature;
 using features::PrimitiveFeature;
 using features::DressUpFeature;
@@ -422,6 +423,12 @@ void MainWindow::createActions() {
     QAction* loft = createMenu->addAction(icon("loft"), tr("&Loft"));
     loft->setToolTip(tr("A solid through two or more profiles"));
     connect(loft, &QAction::triggered, this, [this] { startLoft(); });
+    QAction* ribAction = createMenu->addAction(icon("rib"), tr("&Rib"));
+    ribAction->setToolTip(tr("A stiffening wall from an open sketch curve to the body"));
+    connect(ribAction, &QAction::triggered, this, [this] { startRib(RibFeature::Kind::Rib); });
+    QAction* webAction = createMenu->addAction(icon("web"), tr("&Web"));
+    webAction->setToolTip(tr("Thin walls along sketch curves, stretched to meet the body"));
+    connect(webAction, &QAction::triggered, this, [this] { startRib(RibFeature::Kind::Web); });
     QAction* pipeAction = createMenu->addAction(icon("pipe"), tr("&Pipe"));
     pipeAction->setToolTip(tr("A round (or hollow) tube along sketch curves"));
     connect(pipeAction, &QAction::triggered, this, [this] { startPipe(); });
@@ -431,7 +438,7 @@ void MainWindow::createActions() {
     QAction* threadAction = createMenu->addAction(icon("thread"), tr("&Thread"));
     threadAction->setToolTip(tr("Cut a metric thread into a shaft or hole"));
     connect(threadAction, &QAction::triggered, this, [this] { startThread(); });
-    for (QAction* a : {sweep, loft, pipeAction, coilAction, threadAction}) {
+    for (QAction* a : {sweep, loft, ribAction, webAction, pipeAction, coilAction, threadAction}) {
         m_modelActions.push_back(a);
     }
 
@@ -582,7 +589,7 @@ void MainWindow::createActions() {
     // The SOLID ribbon.
     Ribbon ribbon(toolbar, {tr("SOLID")}, 0);
     ribbon.group(tr("CREATE"), {sketchButton, extrude, revolve, sweep, loft, hole, rectPattern, mirror},
-                 {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, nullptr, pipeAction, coilAction, hole, threadAction,
+                 {sketchMenu->menuAction(), nullptr, extrude, revolve, sweep, loft, ribAction, webAction, nullptr, pipeAction, coilAction, hole, threadAction,
                   nullptr, rectPattern, circPattern, mirror, thicken, nullptr, box, cylinder, sphere, torus});
     ribbon.group(tr("MODIFY"), {pressPull, fillet, chamfer, shell, combine, move, appearance, parameters},
                  {pressPull, fillet, chamfer, nullptr, shell, draftAction, nullptr, combine, splitBody, scale, move,
@@ -1811,6 +1818,16 @@ void MainWindow::readCommandPanel() {
         m_loftParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
         return;
     }
+    if (m_command == Command::Rib) {
+        m_ribParams.thickness = m_panelLengths[0]->value();
+        if (m_ribParams.kind == RibFeature::Kind::Web) {
+            m_ribParams.depth = m_panelLengths[1]->value();
+        } else {
+            m_ribParams.symmetric = m_panelChoices[0]->currentIndex() == 0;
+        }
+        m_ribParams.operation = static_cast<features::BodyOperation>(m_panelOperation->currentIndex());
+        return;
+    }
     if (m_command == Command::Pipe) {
         m_pipeParams.diameter = m_panelLengths[0]->value();
         m_pipeParams.wall = m_panelChoices[0]->currentIndex() == 1 ? m_panelLengths[1]->value() : 0.0;
@@ -2154,6 +2171,29 @@ void MainWindow::updateCommandPreview() {
         } catch (const std::exception& e) {
             m_viewport->clearLayer("preview");
             m_panel->setMessage(QString::fromUtf8(e.what()));
+        }
+        return;
+    }
+    if (m_command == Command::Rib) {
+        const auto count = static_cast<int>(m_ribParams.curves.size());
+        m_panelSelection->setText(count == 0 ? tr("Click open sketch curves") : tr("%n selected", nullptr, count));
+        refreshSketchDisplay();
+        try {
+            const TimelineContext context(m_document.timeline());
+            viewer::DisplayItem item;
+            item.shape = RibFeature::buildTool(m_ribParams, m_commandInput, [&context](const std::string& id) {
+                return dynamic_cast<const SketchFeature*>(context.earlier(id));
+            });
+            item.style.shaded = true;
+            item.style.transparency = 0.45;
+            item.style.onTop = false;
+            item.style.color = m_ribParams.operation == features::BodyOperation::Cut ? QColor(220, 60, 60)
+                                                                                      : QColor(60, 140, 230);
+            m_viewport->setLayer("preview", {item});
+            m_panel->setMessage({});
+        } catch (const std::exception& e) {
+            m_viewport->clearLayer("preview");
+            m_panel->setMessage(count == 0 ? QString() : QString::fromUtf8(e.what()));
         }
         return;
     }
@@ -2514,6 +2554,11 @@ void MainWindow::finishCommand(bool accepted) {
     case Command::Loft:
         problem = m_loftParams.sections.size() < 2 ? tr("Loft cancelled: it needs two or more profiles") : QString();
         break;
+    case Command::Rib:
+        problem = m_ribParams.curves.empty() ? tr("%1 cancelled: no curves were picked")
+                                                   .arg(m_ribParams.kind == RibFeature::Kind::Web ? tr("Web") : tr("Rib"))
+                                             : QString();
+        break;
     case Command::Pipe:
         problem = m_pipeParams.pathSketchId.empty() ? tr("Pipe cancelled: no path was picked") : QString();
         break;
@@ -2611,6 +2656,13 @@ void MainWindow::finishCommand(bool accepted) {
                 }
             }
             break;
+        case Command::Rib:
+            timeline.insert(std::make_unique<RibFeature>(
+                id, uniqueName(m_ribParams.kind == RibFeature::Kind::Web ? "Web" : "Rib"), m_ribParams));
+            if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(m_ribParams.sketchId))) {
+                sketch->setVisible(false);
+            }
+            break;
         case Command::Pipe:
             timeline.insert(std::make_unique<PipeFeature>(id, uniqueName("Pipe"), m_pipeParams));
             if (auto* sketch = dynamic_cast<SketchFeature*>(timeline.find(m_pipeParams.pathSketchId))) {
@@ -2681,6 +2733,8 @@ void MainWindow::finishCommand(bool accepted) {
                 scf->setParams(m_scaleParams);
             } else if (auto* sw = dynamic_cast<SweepFeature*>(f)) {
                 sw->setParams(m_sweepParams);
+            } else if (auto* rb = dynamic_cast<RibFeature*>(f)) {
+                rb->setParams(m_ribParams);
             } else if (auto* pi = dynamic_cast<PipeFeature*>(f)) {
                 pi->setParams(m_pipeParams);
             } else if (auto* co = dynamic_cast<CoilFeature*>(f)) {
@@ -3662,6 +3716,50 @@ void MainWindow::startScale(const std::string& editFeatureId) {
     statusBar()->showMessage(tr("Scale: click bodies and set the factor"));
 }
 
+void MainWindow::startRib(RibFeature::Kind kind, const std::string& editFeatureId) {
+    if (busy()) {
+        return;
+    }
+    auto& timeline = m_document.timeline();
+    m_commandFeatureId = editFeatureId;
+    if (auto* f = beginEdit<RibFeature>(timeline, editFeatureId, m_markerBeforeEdit)) {
+        m_ribParams = f->params();
+        recompute();
+    } else {
+        m_commandFeatureId.clear();
+        m_ribParams = {};
+        m_ribParams.kind = kind;
+    }
+    const bool web = m_ribParams.kind == RibFeature::Kind::Web;
+    if (noBody(m_document.body())) {
+        if (!m_commandFeatureId.empty()) {
+            timeline.setMarker(m_markerBeforeEdit);
+            recompute();
+        }
+        m_commandFeatureId.clear();
+        statusBar()->showMessage(web ? tr("A web needs a body to meet") : tr("A rib needs a body to meet"), 6000);
+        return;
+    }
+    m_commandInput = m_document.body();
+    m_command = Command::Rib;
+    m_extrudeParams = {};
+    m_panel = new FeaturePanel(this, web ? tr("Web") : tr("Rib"));
+    m_panelSelection = m_panel->addSelection(tr("Curves"));
+    m_panelLengths = {m_panel->addLength(tr("Thickness"), m_ribParams.thickness, 0.01)};
+    m_panelChoices.clear();
+    if (web) {
+        m_panelLengths.push_back(m_panel->addLength(tr("Depth"), m_ribParams.depth));
+    } else {
+        m_panelChoices = {m_panel->addChoice(tr("Thickness Options"), {tr("Symmetric"), tr("One side")},
+                                             m_ribParams.symmetric ? 0 : 1)};
+    }
+    m_panelOperation = m_panel->addChoice(tr("Operation"), {tr("Join"), tr("Cut"), tr("Intersect"), tr("New body")},
+                                          static_cast<int>(m_ribParams.operation));
+    openCommandPanel();
+    statusBar()->showMessage(web ? tr("Web: click open sketch curves; free line ends stretch to meet the body")
+                                 : tr("Rib: click an open sketch curve drawn across the gap to fill"));
+}
+
 void MainWindow::startPipe(const std::string& editFeatureId) {
     if (busy()) {
         return;
@@ -4041,6 +4139,8 @@ void MainWindow::editFeature(std::size_t index) {
         startScale(feature.id());
     } else if (dynamic_cast<const SweepFeature*>(&feature) != nullptr) {
         startSweep(feature.id());
+    } else if (const auto* rb = dynamic_cast<const RibFeature*>(&feature)) {
+        startRib(rb->params().kind, feature.id());
     } else if (dynamic_cast<const PipeFeature*>(&feature) != nullptr) {
         startPipe(feature.id());
     } else if (dynamic_cast<const CoilFeature*>(&feature) != nullptr) {
@@ -4381,6 +4481,21 @@ void MainWindow::onViewportClicked(const QPoint& pos, Qt::KeyboardModifiers /*mo
             return;
         }
     }
+    if (m_command == Command::Rib) {
+        if (pick && pick->layer == "sketches" && pick->tag >= 0 && pick->tag < static_cast<int>(m_curveTable.size())) {
+            const CurveEntry& c = m_curveTable[static_cast<std::size_t>(pick->tag)];
+            if (c.sketchId != m_ribParams.sketchId) {
+                m_ribParams.sketchId = c.sketchId;
+                m_ribParams.curves.clear();
+            }
+            auto& curves = m_ribParams.curves;
+            if (std::erase(curves, c.geometry) == 0) {
+                curves.push_back(c.geometry);
+            }
+            updateCommandPreview();
+        }
+        return;
+    }
     if ((m_command == Command::Pipe || m_command == Command::Coil) && pick && pick->layer == "sketches" &&
         pick->tag >= 0 && pick->tag < static_cast<int>(m_curveTable.size())) {
         const CurveEntry& c = m_curveTable[static_cast<std::size_t>(pick->tag)];
@@ -4693,7 +4808,9 @@ void MainWindow::refreshSketchDisplay() {
             }
             const bool coilCircle = m_command == Command::Coil &&
                                     (g.type == sketch::GeomType::Circle || g.type == sketch::GeomType::Arc);
-            if (m_command == Command::Sweep || m_command == Command::Pipe || coilCircle) {
+            const bool ribCurve = m_command == Command::Rib &&
+                                  (g.type == sketch::GeomType::Line || g.type == sketch::GeomType::Arc);
+            if (m_command == Command::Sweep || m_command == Command::Pipe || coilCircle || ribCurve) {
                 // Any curve can be (part of) the path; a coil winds round a circle.
                 item.style.pickable = true;
                 item.style.tag = static_cast<int>(m_curveTable.size());
@@ -4707,7 +4824,10 @@ void MainWindow::refreshSketchDisplay() {
                 (m_command == Command::Pipe && sketch->id() == m_pipeParams.pathSketchId &&
                  static_cast<int>(gi) == m_pipeParams.pathCurve) ||
                 (m_command == Command::Coil && sketch->id() == m_coilParams.sketchId &&
-                 static_cast<int>(gi) == m_coilParams.circle);
+                 static_cast<int>(gi) == m_coilParams.circle) ||
+                (m_command == Command::Rib && sketch->id() == m_ribParams.sketchId &&
+                 std::find(m_ribParams.curves.begin(), m_ribParams.curves.end(), static_cast<int>(gi)) !=
+                     m_ribParams.curves.end());
             if (pickedCurve) {
                 item.style.color = QColor(255, 115, 0);
                 item.style.lineWidth = 3.0;
@@ -4747,7 +4867,8 @@ void MainWindow::refreshSketchDisplay() {
             // Not while choosing a plane: profiles are drawn on top and would win the pick.
             item.style.pickable = !m_pickingPlane && m_command != Command::Plane && m_command != Command::Axis &&
                                   m_command != Command::Section &&
-                                  m_command != Command::Pipe && m_command != Command::Coil;
+                                  m_command != Command::Pipe && m_command != Command::Coil &&
+                                  m_command != Command::Rib;
             item.style.tag = static_cast<int>(m_profileTable.size());
             profiles.push_back(item);
             m_profileTable.push_back({sketch->id(), p.u, p.v});
@@ -4907,6 +5028,12 @@ void MainWindow::refreshPanels() {
         }
         if (type == "Sweep") {
             return icon("sweep");
+        }
+        if (type == "Rib") {
+            return icon("rib");
+        }
+        if (type == "Web") {
+            return icon("web");
         }
         if (type == "Pipe") {
             return icon("pipe");

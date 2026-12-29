@@ -787,6 +787,37 @@ constexpr Names<features::CombineFeature::Operation, 3> kCombineOps{{{
     {features::CombineFeature::Operation::Intersect, "intersect"},
 }}};
 
+Json writeRib(const features::RibFeature& f) {
+    const auto& p = f.params();
+    Json j = Json::object();
+    j["kind"] = p.kind == features::RibFeature::Kind::Web ? "web" : "rib";
+    j["sketch"] = p.sketchId;
+    Json curves = Json::array();
+    for (int c : p.curves) {
+        curves.push(c);
+    }
+    j["curves"] = curves;
+    j["thickness"] = p.thickness;
+    j["symmetric"] = p.symmetric;
+    j["depth"] = p.depth;
+    j["operation"] = kOperations.name(p.operation);
+    return j;
+}
+
+std::unique_ptr<core::Feature> readRib(const std::string& id, const std::string& name, const Json& j) {
+    features::RibFeature::Params p;
+    p.kind = j.string("kind", "rib") == "web" ? features::RibFeature::Kind::Web : features::RibFeature::Kind::Rib;
+    p.sketchId = j.at("sketch").string();
+    for (const Json& c : j.at("curves").items()) {
+        p.curves.push_back(c.integer());
+    }
+    p.thickness = j.at("thickness").number();
+    p.symmetric = j.boolean("symmetric", true);
+    p.depth = j.number("depth", 10.0);
+    p.operation = kOperations.value(j.at("operation").string());
+    return std::make_unique<features::RibFeature>(id, name, p);
+}
+
 Json writePipe(const features::PipeFeature& f) {
     const auto& p = f.params();
     Json j = Json::object();
@@ -1099,6 +1130,9 @@ std::string designToJson(const core::Document& document) {
         } else if (const auto* pt = dynamic_cast<const features::PatternFeature*>(&f)) {
             fj["type"] = "pattern";
             fj["pattern"] = writePattern(*pt);
+        } else if (const auto* rb = dynamic_cast<const features::RibFeature*>(&f)) {
+            fj["type"] = "rib";
+            fj["rib"] = writeRib(*rb);
         } else if (const auto* pi = dynamic_cast<const features::PipeFeature*>(&f)) {
             fj["type"] = "pipe";
             fj["pipe"] = writePipe(*pi);
@@ -1232,6 +1266,8 @@ void designFromJson(const std::string& text, core::Document& document) {
                 f = readHole(id, name, fj.at("hole"));
             } else if (type == "pattern") {
                 f = readPattern(id, name, fj.at("pattern"));
+            } else if (type == "rib") {
+                f = readRib(id, name, fj.at("rib"));
             } else if (type == "pipe") {
                 f = readPipe(id, name, fj.at("pipe"));
             } else if (type == "coil") {

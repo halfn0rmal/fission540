@@ -116,6 +116,18 @@ Shape thread(const Shape& body, const Shape& face, double pitch, double length, 
 // on each side. Throws if the offset fails (too thick for the curvature).
 Shape thicken(const std::vector<Shape>& faces, double thickness, bool symmetric);
 
+// Fusion's Rib: a wall of `thickness` grown from an open sketch curve, in the sketch plane
+// and square to the curve's chord, until it meets the body (on whichever side it does).
+// `symmetric` centres the thickness on the sketch plane; otherwise it goes along the
+// plane's normal (negative: against it). Throws if the curve does not face the body.
+Shape rib(const Shape& body, const Plane& plane, const PlanarCurve& curve, double thickness, bool symmetric);
+
+// Fusion's Web: open sketch curves thickened in the sketch plane (centred on each curve)
+// and extruded `depth` along the plane's normal (negative: against it). Lines are
+// stretched at their free ends to meet the body; ends joined to another of the curves stay.
+Shape web(const Shape& body, const Plane& plane, const std::vector<PlanarCurve>& curves, double thickness,
+          double depth);
+
 // Fuses solids into one shape (a compound of the pieces if they do not touch).
 Shape fuseAll(const std::vector<Shape>& shapes);
 

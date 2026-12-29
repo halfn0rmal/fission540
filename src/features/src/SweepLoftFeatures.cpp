@@ -139,4 +139,46 @@ bool CoilFeature::setNumber(const std::string& field, double value) {
     return true;
 }
 
+RibFeature::RibFeature(std::string id, std::string name, Params params)
+    : ToolFeature(std::move(id), std::move(name)), m_params(std::move(params)) {}
+
+kernel::Shape RibFeature::buildTool(const Params& params, const kernel::Shape& body, const Finder& find) {
+    const SketchFeature* sketch = find(params.sketchId);
+    if (sketch == nullptr || params.curves.empty()) {
+        throw kernel::KernelError("Pick open sketch curves");
+    }
+    const auto& s = sketch->sketch();
+    std::vector<kernel::PlanarCurve> curves;
+    for (int g : params.curves) {
+        if (g < 0 || g >= s.geometryCount() || (s.geometry(g).type != sketch::GeomType::Line &&
+                                                 s.geometry(g).type != sketch::GeomType::Arc)) {
+            throw kernel::KernelError("Ribs and webs are drawn from lines and arcs");
+        }
+        curves.push_back(SketchFeature::toPlanarCurve(s.geometry(g)));
+    }
+    if (params.kind == Kind::Web) {
+        return kernel::web(body, sketch->plane(), curves, params.thickness, params.depth);
+    }
+    std::vector<kernel::Shape> ribs;
+    for (const kernel::PlanarCurve& c : curves) {
+        ribs.push_back(kernel::rib(body, sketch->plane(), c, params.thickness, params.symmetric));
+    }
+    return kernel::fuseAll(ribs);
+}
+
+kernel::Shape RibFeature::tool(const core::ComputeContext& context, const kernel::Shape& body) const {
+    return buildTool(m_params, body, finderFor(context));
+}
+
+bool RibFeature::setNumber(const std::string& field, double value) {
+    if (field == "Thickness") {
+        m_params.thickness = value;
+    } else if (field == "Depth") {
+        m_params.depth = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 } // namespace fission::features

@@ -1207,6 +1207,49 @@ int main(int argc, char* argv[]) {
         ok = ok && last.typeName() == "Thicken" && last.state() == core::FeatureState::Ok &&
              near(added, expected, 1e-3) && kernel::solidCount(after) == kernel::solidCount(before) + 1;
     }
+    // Web: two 5 x 20 x 10 walls 35 apart, a line drawn between them on XY; the web
+    // stretches both free ends to the walls: 35 long, 2 thick, 10 up.
+    {
+        for (const double x : {200.0, 240.0}) {
+            trigger("Box");
+            QTest::qWait(300);
+            QDialog* boxPanel = panelTitled("Box");
+            auto boxSpins = boxPanel->findChildren<QDoubleSpinBox*>();
+            boxSpins.at(0)->setValue(5.0);
+            boxSpins.at(1)->setValue(20.0);
+            boxSpins.at(2)->setValue(10.0);
+            boxSpins.at(3)->setValue(x);
+            boxSpins.at(4)->setValue(-210.0);
+            boxSpins.at(5)->setValue(0.0);
+            QTest::qWait(300);
+            accept(boxPanel);
+        }
+        trigger("Home");
+        trigger("XY plane (top)");
+        QTest::qWait(300);
+        trigger("Line");
+        click(at(215, -200));
+        click(at(230, -200));
+        trigger("Line");
+        clickFinish();
+        QTest::qWait(300);
+        const double before = kernel::volume(w.document().body());
+        trigger("Home");
+        QTest::qWait(300);
+        trigger("&Web");
+        QTest::qWait(300);
+        QDialog* webPanel = panelTitled("Web");
+        click(at(222.5, -200, 0));
+        QTest::qWait(600);
+        screenshot("9y-web");
+        accept(webPanel);
+        const auto& tlW = w.document().timeline();
+        const auto& last = tlW.at(tlW.size() - 1);
+        const double added = kernel::volume(w.document().body()) - before;
+        std::printf("web: %s %s, added %.3f (700)\n", last.typeName().c_str(),
+                    last.state() == core::FeatureState::Ok ? "ok" : last.errorMessage().c_str(), added);
+        ok = ok && last.typeName() == "Web" && last.state() == core::FeatureState::Ok && near(added, 700.0, 1e-4);
+    }
     // Sketch Circular Pattern: an 80 mm circle at (150, -250) ringed four times about the
     // origin. The copies are tied to the original, so they stay put when re-solved.
     {
@@ -1267,7 +1310,7 @@ int main(int argc, char* argv[]) {
     QTest::qWait(400);
     const double reopened = kernel::volume(w.document().body());
     std::printf("reopened %.3f, %zu features\n", reopened, w.document().timeline().size());
-    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 33 &&
+    ok = ok && near(reopened, savedVolume, 1e-9) && w.document().timeline().size() == 37 &&
          w.document().appearances().size() == 1;
     screenshot("8-reopened");
     QFile::remove(file);

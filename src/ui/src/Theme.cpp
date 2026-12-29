@@ -904,6 +904,34 @@ const QHash<QString, Draw>& drawings() {
             arrowHead(p, {27, 3.5}, {27, 9}, 4.2, kBlue);
             arrowHead(p, {27, 24.5}, {27, 19}, 4.2, kBlue);
         };
+        d["rib"] = [](QPainter& p) {
+            // An L bracket seen side on, the corner filled by a lit triangular rib.
+            p.setPen(pen(kInk, 1.3));
+            p.setBrush(kFace);
+            p.drawPolygon(QPolygonF{{4, 4}, {10, 4}, {10, 22}, {28, 22}, {28, 28}, {4, 28}});
+            p.setPen(pen(kBlue, 1.3));
+            p.setBrush(kLightBlue);
+            p.drawPolygon(QPolygonF{{10, 9}, {10, 22}, {23, 22}});
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kOrange, 1.8));
+            p.drawLine(QPointF(10, 9), QPointF(23, 22));
+        };
+        d["web"] = [](QPainter& p) {
+            // A tray seen from above, crossed by thin lit walls.
+            p.setPen(pen(kInk, 1.3));
+            p.setBrush(kFace);
+            p.drawRect(QRectF(4, 6, 24, 20));
+            p.setBrush(QColor(140, 150, 162));
+            p.drawRect(QRectF(7, 9, 18, 14));
+            p.setPen(Qt::NoPen);
+            p.setBrush(kLightBlue);
+            p.drawRect(QRectF(15, 9, 2.2, 14));
+            p.drawRect(QRectF(7, 15, 18, 2.2));
+            p.setBrush(Qt::NoBrush);
+            p.setPen(pen(kBlue, 1.0));
+            p.drawRect(QRectF(15, 9, 2.2, 14));
+            p.drawRect(QRectF(7, 15, 18, 2.2));
+        };
         d["thicken"] = [](QPainter& p) {
             // A curved sheet (lit) given a thickness beneath it, an arrow across the thickness.
             QPainterPath top;

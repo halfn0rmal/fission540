@@ -1150,6 +1150,254 @@ Shape thicken(const std::vector<Shape>& faces, double thickness, bool symmetric)
     return fuseAll(solids);
 }
 
+namespace {
+
+gp_Vec toVec(Vec3 v) { return {v.x, v.y, v.z}; }
+
+// The solid of `pieces` containing `inside`, if any.
+std::optional<TopoDS_Shape> pieceAt(const TopoDS_Shape& pieces, const gp_Pnt& inside) {
+    for (TopExp_Explorer ex(pieces, TopAbs_SOLID); ex.More(); ex.Next()) {
+        BRepClass3d_SolidClassifier c(ex.Current(), inside, 1e-6);
+        if (c.State() == TopAbs_IN || c.State() == TopAbs_ON) {
+            return ex.Current();
+        }
+    }
+    return std::nullopt;
+}
+
+TopoDS_Shape cutShape(const TopoDS_Shape& a, const TopoDS_Shape& body) {
+    // Only the solids near the slab matter; the rest of the body could be slow to cut.
+    Bnd_Box slabBox;
+    BRepBndLib::Add(a, slabBox);
+    TopTools_ListOfShape near;
+    for (TopExp_Explorer ex(body, TopAbs_SOLID); ex.More(); ex.Next()) {
+        Bnd_Box box;
+        BRepBndLib::Add(ex.Current(), box);
+        if (!box.IsOut(slabBox)) {
+            near.Append(ex.Current());
+        }
+    }
+    if (near.IsEmpty()) {
+        return a;
+    }
+    TopTools_ListOfShape args;
+    args.Append(a);
+    BRepAlgoAPI_Cut op;
+    op.SetArguments(args);
+    op.SetTools(near);
+    op.Build();
+    if (!op.IsDone() || op.HasErrors()) {
+        throw KernelError("The rib or web could not be fitted to the body");
+    }
+    return op.Shape();
+}
+
+double reach(const Shape& body) {
+    Bnd_Box box;
+    BRepBndLib::Add(occt::native(body), box);
+    return box.IsVoid() ? 100.0 : 4.0 * std::sqrt(box.SquareExtent()) + 10.0;
+}
+
+} // namespace
+
+Shape rib(const Shape& body, const Plane& plane, const PlanarCurve& curve, double thickness, bool symmetric) {
+    if (body.isNull()) {
+        throw KernelError("A rib needs a body to meet");
+    }
+    if (std::abs(thickness) < 1e-6) {
+        throw KernelError("The thickness must not be zero");
+    }
+    double ax = curve.x0;
+    double ay = curve.y0;
+    double bx = curve.x1;
+    double by = curve.y1;
+    if (curve.kind != PlanarCurve::Kind::Line && curve.kind != PlanarCurve::Kind::Arc) {
+        throw KernelError("A rib is drawn from a line or an arc");
+    }
+    const double chord = std::hypot(bx - ax, by - ay);
+    if (chord < 1e-9) {
+        throw KernelError("The rib curve has no length");
+    }
+    const double L = reach(body);
+    const Vec3 xd = plane.xDir;
+    const Vec3 yd = plane.yDir();
+    const gp_Vec n = toVec(plane.normal);
+    // Square to the chord, in the plane.
+    const double mu = -(by - ay) / chord;
+    const double mv = (bx - ax) / chord;
+    const gp_Vec m(mu * xd.x + mv * yd.x, mu * xd.y + mv * yd.y, mu * xd.z + mv * yd.z);
+    const TopoDS_Shape edge = occt::native(makeEdge(plane, curve));
+    const gp_Pnt mid = toPnt(edgeMidpoint(occt::wrap(edge)));
+    const double lo = symmetric ? -std::abs(thickness) / 2.0 : std::min(0.0, thickness);
+    const double hi = symmetric ? std::abs(thickness) / 2.0 : std::max(0.0, thickness);
+    std::optional<TopoDS_Shape> best;
+    double bestVolume = 0.0;
+    try {
+        for (const double side : {1.0, -1.0}) {
+            const TopoDS_Shape sheet = BRepPrimAPI_MakePrism(edge, m * (side * L)).Shape();
+            TopoDS_Shape slab = BRepPrimAPI_MakePrism(sheet, n * (hi - lo)).Shape();
+            gp_Trsf shift;
+            shift.SetTranslation(n * lo);
+            slab = BRepBuilderAPI_Transform(slab, shift, true).Shape();
+            const TopoDS_Shape pieces = cutShape(slab, occt::native(body));
+            const gp_Pnt inside = mid.Translated(m * (side * 1e-3) + n * ((lo + hi) / 2.0));
+            const auto piece = pieceAt(pieces, inside);
+            if (!piece) {
+                continue;
+            }
+            // A piece that runs out to the far end never met the body.
+            const gp_Pnt far = mid.Translated(m * (side * (L - 1e-3)) + n * ((lo + hi) / 2.0));
+            if (pieceAt(*piece, far)) {
+                continue;
+            }
+            GProp_GProps props;
+            BRepGProp::VolumeProperties(*piece, props);
+            if (props.Mass() > 1e-9 && (!best || props.Mass() < bestVolume)) {
+                best = *piece;
+                bestVolume = props.Mass();
+            }
+        }
+    } catch (const Standard_Failure&) {
+        throw KernelError("The rib could not be fitted to the body");
+    }
+    if (!best) {
+        throw KernelError("The rib curve must face the body: nothing to fill between them");
+    }
+    return occt::wrap(*best);
+}
+
+Shape web(const Shape& body, const Plane& plane, const std::vector<PlanarCurve>& curves, double thickness,
+          double depth) {
+    if (body.isNull()) {
+        throw KernelError("A web needs a body to meet");
+    }
+    if (curves.empty()) {
+        throw KernelError("No curves selected");
+    }
+    if (!(thickness > 0.0)) {
+        throw KernelError("The thickness must be more than zero");
+    }
+    if (std::abs(depth) < 1e-6) {
+        throw KernelError("The depth must not be zero");
+    }
+    const double L = reach(body);
+    const double h = thickness / 2.0;
+    const Vec3 dir = depth > 0.0 ? plane.normal : Vec3{-plane.normal.x, -plane.normal.y, -plane.normal.z};
+    const gp_Vec along = toVec(dir) * std::abs(depth);
+    auto joined = [&](double u, double v, std::size_t self) {
+        for (std::size_t k = 0; k < curves.size(); ++k) {
+            if (k == self) {
+                continue;
+            }
+            const PlanarCurve& c = curves[k];
+            if (std::hypot(c.x0 - u, c.y0 - v) < 1e-6 || std::hypot(c.x1 - u, c.y1 - v) < 1e-6) {
+                return true;
+            }
+        }
+        return false;
+    };
+    // The thick outline of a curve, its ends stretched by `s0` and `s1`.
+    auto band = [&](const PlanarCurve& c, double s0, double s1) {
+        std::vector<PlanarCurve> loop;
+        auto line = [](double x0, double y0, double x1, double y1) {
+            PlanarCurve l;
+            l.x0 = x0;
+            l.y0 = y0;
+            l.x1 = x1;
+            l.y1 = y1;
+            return l;
+        };
+        if (c.kind == PlanarCurve::Kind::Line) {
+            const double len = std::hypot(c.x1 - c.x0, c.y1 - c.y0);
+            const double tx = (c.x1 - c.x0) / len;
+            const double ty = (c.y1 - c.y0) / len;
+            const double ax = c.x0 - tx * s0;
+            const double ay = c.y0 - ty * s0;
+            const double bx = c.x1 + tx * s1;
+            const double by = c.y1 + ty * s1;
+            const double nx = -ty * h;
+            const double ny = tx * h;
+            loop = {line(ax + nx, ay + ny, bx + nx, by + ny), line(bx + nx, by + ny, bx - nx, by - ny),
+                    line(bx - nx, by - ny, ax - nx, ay - ny), line(ax - nx, ay - ny, ax + nx, ay + ny)};
+        } else if (c.kind == PlanarCurve::Kind::Arc) {
+            if (c.r <= h) {
+                throw KernelError("The web is thicker than an arc's diameter");
+            }
+            auto at = [&](double x, double y, double r) {
+                const double d = std::hypot(x - c.cx, y - c.cy);
+                return std::array<double, 2>{c.cx + (x - c.cx) * r / d, c.cy + (y - c.cy) * r / d};
+            };
+            const auto o0 = at(c.x0, c.y0, c.r + h);
+            const auto o1 = at(c.x1, c.y1, c.r + h);
+            const auto i0 = at(c.x0, c.y0, c.r - h);
+            const auto i1 = at(c.x1, c.y1, c.r - h);
+            PlanarCurve outer = c;
+            outer.r = c.r + h;
+            outer.x0 = o0[0];
+            outer.y0 = o0[1];
+            outer.x1 = o1[0];
+            outer.y1 = o1[1];
+            PlanarCurve inner = outer;
+            inner.r = c.r - h;
+            inner.x0 = i0[0];
+            inner.y0 = i0[1];
+            inner.x1 = i1[0];
+            inner.y1 = i1[1];
+            loop = {outer, inner, line(o0[0], o0[1], i0[0], i0[1]), line(o1[0], o1[1], i1[0], i1[1])};
+        } else {
+            throw KernelError("A web is drawn from lines and arcs");
+        }
+        const auto profiles = buildProfiles(plane, loop);
+        if (profiles.empty()) {
+            throw KernelError("A web curve is too short for its thickness");
+        }
+        std::vector<Shape> faces;
+        for (const Profile& p : profiles) {
+            faces.push_back(p.face);
+        }
+        return occt::native(extrude(faces, dir, 0.0, std::abs(depth)));
+    };
+    std::vector<Shape> parts;
+    try {
+        for (std::size_t k = 0; k < curves.size(); ++k) {
+            const PlanarCurve& c = curves[k];
+            const gp_Pnt mid = toPnt(edgeMidpoint(makeEdge(plane, c))).Translated(along * 0.5);
+            const bool line = c.kind == PlanarCurve::Kind::Line;
+            double s0 = line && !joined(c.x0, c.y0, k) ? L : 0.0;
+            double s1 = line && !joined(c.x1, c.y1, k) ? L : 0.0;
+            std::optional<TopoDS_Shape> piece;
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                piece = pieceAt(cutShape(band(c, s0, s1), occt::native(body)), mid);
+                if (!piece || (s0 == 0.0 && s1 == 0.0)) {
+                    break;
+                }
+                // An end stretched out to nothing stays where it was drawn.
+                const double len = std::hypot(c.x1 - c.x0, c.y1 - c.y0);
+                const double tx = (c.x1 - c.x0) / len;
+                const double ty = (c.y1 - c.y0) / len;
+                auto reaches = [&](double u, double v) {
+                    const Point3 w = plane.toWorld(u, v);
+                    return pieceAt(*piece, toPnt(w).Translated(along * 0.5)).has_value();
+                };
+                const bool free0 = s0 > 0.0 && reaches(c.x0 - tx * (s0 - 1e-3), c.y0 - ty * (s0 - 1e-3));
+                const bool free1 = s1 > 0.0 && reaches(c.x1 + tx * (s1 - 1e-3), c.y1 + ty * (s1 - 1e-3));
+                if (!free0 && !free1) {
+                    break;
+                }
+                s0 = free0 ? 0.0 : s0;
+                s1 = free1 ? 0.0 : s1;
+            }
+            if (!piece) {
+                throw KernelError("A web curve lies inside the body");
+            }
+            parts.push_back(occt::wrap(*piece));
+        }
+    } catch (const Standard_Failure&) {
+        throw KernelError("The web could not be fitted to the body");
+    }
+    return fuseAll(parts);
+}
+
 Shape fuseAll(const std::vector<Shape>& shapes) {
     if (shapes.empty()) {
         return {};
